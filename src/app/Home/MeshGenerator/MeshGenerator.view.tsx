@@ -11,24 +11,34 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAppContext } from '/src/app/App.context';
 import { AppContext } from '/src/app/App.model';
 import { unitSuffix } from '/src/commons/units';
+import Viewport, { gridStep, Tool, ViewportHandle } from './Viewport';
+import { ConsolePanel, Step, StepBar } from './Workbench';
+import { CELL_TEMPLATES, paramError, TemplateParam } from './templates';
+import { markTyping } from './typing';
+
+const SHORTCUTS: [string, string][] = [
+  ['Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y)', 'Undo / redo'],
+  ['V · S · H', 'Select · Supports · Pan tool'],
+  ['Space + drag, middle button', 'Pan'],
+  ['Mouse wheel · + · −', 'Zoom'],
+  ['F', 'Fit the cell to the view'],
+  ['Arrow keys (Shift ×10)', 'Nudge the selected region'],
+  ['Alt while dragging', 'Drag without snapping to edges'],
+  ['Delete', 'Delete the selected region'],
+  ['Ctrl+D', 'Duplicate the selected region'],
+  ['Esc', 'Cancel the drag / clear the selection'],
+  ['G', 'Generate the mesh'],
+  ['Ctrl+S', 'Save the model (.json)'],
+  ['?', 'Show this list']
+];
+
+const GENERATING = 'Generating mesh...';
 
 // número curto para resumos (ex.: 4000, 0.15, 12.5)
 function short(value: number | null | undefined, digits = 6) {
   if (value === null || value === undefined || Number.isNaN(value)) return '—';
   return Number(value.toPrecision(digits)).toString();
 }
-
-// Camadas que o usuário liga e desliga no viewport (mesmos campos de stuffToShow)
-const LAYERS: { key: string; label: string }[] = [
-  { key: 'elements', label: 'Subvolumes' },
-  { key: 'elementsIds', label: 'Subvolume IDs' },
-  { key: 'regionsMaterials', label: 'Materials' },
-  { key: 'regionsLabels', label: 'Regions' },
-  { key: 'nodesIds', label: 'Nodes' },
-  { key: 'facesIds', label: 'Faces' },
-  { key: 'borderFacesIds', label: 'Border faces' },
-  { key: 'supports', label: 'Supports' }
-];
 
 const SUPPORTS: { value: string; label: string; hint: string }[] = [
   { value: 'none', label: 'None', hint: 'No restrained face (FVDAM needs at least one)' },
@@ -38,25 +48,23 @@ const SUPPORTS: { value: string; label: string; hint: string }[] = [
 ];
 
 function Section({
+  id,
   title,
   count,
   children,
-  defaultOpen = true
+  open,
+  onToggle
 }: {
+  id: string;
   title: string;
   count?: number;
   children: React.ReactNode;
-  defaultOpen?: boolean;
+  open: boolean;
+  onToggle: () => void;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
   return (
-    <section className="mg-section">
-      <button
-        type="button"
-        className="mg-section-head"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-      >
+    <section className="mg-section" id={`mg-section-${id}`}>
+      <button type="button" className="mg-section-head" aria-expanded={open} onClick={onToggle}>
         <span className="mg-chevron" data-open={open}>
           <Icon icon="chevron" color="currentColor" size="14px" />
         </span>
@@ -88,36 +96,23 @@ function MeshGeneratorView({
   correctedFacesIds,
   maxElemSize,
   minElemSize,
-  extraZoom,
   circle,
   generateCircle,
   meshStale,
   validation,
-  sendToFvdam
+  sendToFvdam,
+  applyTemplate,
+  history,
+  autosave,
+  solve
 }: IMeshGeneratorViewProps) {
-  const { units }: AppContext = useAppContext();
+  const { units, messages, clearMessages, loadingMessages, log }: AppContext = useAppContext();
   const len = unitSuffix(units.length);
   const stress = unitSuffix(units.stress);
+  const hasCell = (unitCellWidth.state || 0) > 0 && (unitCellHeight.state || 0) > 0;
+  const generating = loadingMessages.includes(GENERATING);
+  const canGenerate = hasCell && regions.state.length > 0 && !generating;
 
-  // zoom pelo tamanho real do viewport (antes usava a janela inteira)
-  const viewportRef = useRef<HTMLDivElement>(null);
-  const [viewportSize, setViewportSize] = useState({ width: 600, height: 600 });
-  useEffect(() => {
-    const element = viewportRef.current;
-    if (!element) return;
-    const observer = new ResizeObserver(([entry]) => {
-      setViewportSize({ width: entry.contentRect.width, height: entry.contentRect.height });
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-  const zoom =
-    0.8 *
-    extraZoom.state *
-    Math.min(
-      viewportSize.width / (unitCellWidth.state || 1),
-      viewportSize.height / (unitCellHeight.state || 1)
-    );
   const hasMesh = elements.state.length > 0;
   const blockersText = validation.blockers.join('\n');
 
@@ -126,7 +121,41 @@ function MeshGeneratorView({
   const [selectedRegionId, setSelectedRegionId] = useState<string | null>(null);
   const [regionQuery, setRegionQuery] = useState('');
   const [regionMaterialFilter, setRegionMaterialFilter] = useState('');
-  const faceSupportRef = useRef<HTMLInputElement>(null);
+  const viewportApi = useRef<ViewportHandle>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const sendRef = useRef<HTMLButtonElement>(null);
+  const [tool, setTool] = useState<Tool>('select');
+  const [showShortcuts, setShowShortcuts] = useState(false);
+
+  // seções da barra lateral: abertas por padrão; os modelos de célula só quando não há célula
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>({
+    template: !hasCell,
+    cell: true,
+    materials: true,
+    regions: true,
+    boundary: true,
+    mesh: true
+  });
+  const toggleSection = (id: string) => setOpenSections((prev) => ({ ...prev, [id]: !prev[id] }));
+  function focusSection(id: string) {
+    setOpenSections((prev) => ({ ...prev, [id]: true }));
+    window.setTimeout(() => {
+      const section = document.getElementById(`mg-section-${id}`);
+      const sidebar = sidebarRef.current;
+      if (section && sidebar) {
+        sidebar.scrollTo({ top: section.offsetTop - sidebar.offsetTop - 4, behavior: 'smooth' });
+        section.querySelector<HTMLElement>('input, select, button:not(.mg-section-head)')?.focus({
+          preventScroll: true
+        });
+      }
+    }, 0);
+  }
+  function scrollToId(id: string) {
+    const element = document.getElementById(id);
+    if (!element) return;
+    const rect = element.getBoundingClientRect();
+    window.scrollTo({ top: window.scrollY + rect.top - 66, behavior: 'smooth' });
+  }
 
   const selectedRegion = regions.state.find((region) => region.id === selectedRegionId);
   const materialById = useMemo(() => {
@@ -228,880 +257,1182 @@ function MeshGeneratorView({
     </option>
   ));
 
+  // ---------- modelos de célula ----------
+  const [templateId, setTemplateId] = useState(CELL_TEMPLATES[0].id);
+  const [templateValues, setTemplateValues] = useState<
+    Record<string, Record<string, number | null>>
+  >(() =>
+    Object.fromEntries(
+      CELL_TEMPLATES.map((t) => [t.id, Object.fromEntries(t.params.map((p) => [p.key, p.default]))])
+    )
+  );
+  const [templateWarning, setTemplateWarning] = useState<string | null>(null);
+  const template = CELL_TEMPLATES.find((t) => t.id === templateId) ?? CELL_TEMPLATES[0];
+  const values = templateValues[template.id];
+  const templateErrors = Object.fromEntries(
+    template.params.map((p) => [p.key, paramError(p, values[p.key])])
+  );
+  const templateBlocker =
+    Object.values(templateErrors).find(Boolean) ||
+    (Object.values(templateErrors).every((e) => !e)
+      ? template.check?.(values as Record<string, number>)
+      : undefined);
+  const paramUnit = (param: TemplateParam) =>
+    param.kind === 'length' ? len : param.kind === 'stress' ? stress : '';
+  function createFromTemplate() {
+    if (templateBlocker) return;
+    const { model, warning } = template.build(values as Record<string, number>);
+    applyTemplate(model, template.label);
+    setSelectedRegionId(null);
+    setOpenMaterialId(null);
+    setTemplateWarning(warning ?? null);
+    if (warning) log('warn', warning);
+    setOpenSections((prev) => ({ ...prev, template: false, cell: true, regions: true }));
+  }
+
+  // ---------- etapas ----------
+  const uncovered = validation.blockers.find((b) => b.includes('not inside any region'));
+  const steps: Step[] = [
+    {
+      id: 'geometry',
+      label: 'Geometry',
+      state:
+        !unitCellWidth.state && !unitCellHeight.state
+          ? 'pending'
+          : !hasCell || regions.state.length === 0
+          ? 'error'
+          : 'ok',
+      detail: !hasCell
+        ? 'set the cell size'
+        : regions.state.length === 0
+        ? 'add regions'
+        : `${short(unitCellWidth.state, 4)} × ${short(unitCellHeight.state, 4)}${
+            units.length ? ' ' + units.length : ''
+          } · ${regions.state.length} regions`,
+      onClick: () => focusSection(hasCell ? 'regions' : 'cell')
+    },
+    {
+      id: 'materials',
+      label: 'Materials',
+      state:
+        materials.state.length === 0
+          ? 'pending'
+          : Object.keys(validation.materialErrors).length > 0 ||
+            Object.keys(validation.regionErrors).length > 0
+          ? 'error'
+          : 'ok',
+      detail:
+        materials.state.length === 0
+          ? 'add materials'
+          : Object.keys(validation.materialErrors).length > 0
+          ? 'check E and ν'
+          : Object.keys(validation.regionErrors).length > 0
+          ? `${Object.keys(validation.regionErrors).length} regions without material`
+          : `${materials.state.length} phases`,
+      onClick: () =>
+        focusSection(
+          Object.keys(validation.regionErrors).length > 0 &&
+            Object.keys(validation.materialErrors).length === 0
+            ? 'regions'
+            : 'materials'
+        )
+    },
+    {
+      id: 'mesh',
+      label: 'Mesh',
+      state: generating
+        ? 'running'
+        : !hasMesh
+        ? 'pending'
+        : meshStale
+        ? 'stale'
+        : uncovered
+        ? 'error'
+        : 'ok',
+      detail: generating
+        ? 'generating…'
+        : !hasMesh
+        ? 'generate'
+        : meshStale
+        ? 'out of date'
+        : uncovered
+        ? 'subvolumes outside regions'
+        : `${elements.state.length} subvolumes`,
+      onClick: () => focusSection('mesh')
+    },
+    {
+      id: 'boundary',
+      label: 'Boundary',
+      state: !hasMesh ? 'pending' : supportedFaces.state.length === 0 ? 'error' : 'ok',
+      detail: !hasMesh
+        ? `${SUPPORTS.find((x) => x.value === supportType.state)?.label ?? ''} support`
+        : supportedFaces.state.length === 0
+        ? 'no restrained face'
+        : `${supportedFaces.state.length} restrained · periodic ${
+            [periodicity.state.horizontal && 'x₁', periodicity.state.vertical && 'x₂']
+              .filter(Boolean)
+              .join(', ') || 'none'
+          }`,
+      onClick: () => {
+        focusSection('boundary');
+        if (hasMesh) setTool('supports');
+      }
+    },
+    {
+      id: 'solve',
+      label: 'Solve',
+      state: solve.running ? 'running' : !solve.loaded ? 'pending' : solve.stale ? 'stale' : 'ok',
+      detail: solve.running
+        ? 'running…'
+        : !solve.loaded
+        ? 'send to FVDAM'
+        : solve.fromFile
+        ? 'opened .fvt (not this model)'
+        : solve.stale
+        ? 'model changed since sent'
+        : 'mesh sent',
+      onClick: () => (solve.loaded ? scrollToId('fvdam-section') : sendRef.current?.focus())
+    },
+    {
+      id: 'results',
+      label: 'Results',
+      state: !solve.hasResults ? 'pending' : solve.stale ? 'stale' : 'ok',
+      detail: !solve.hasResults ? 'run FVDAM' : solve.stale ? 'for the previous model' : 'C* ready',
+      onClick: () =>
+        solve.hasResults
+          ? scrollToId('fvdam-results')
+          : solve.loaded
+          ? scrollToId('fvdam-section')
+          : sendRef.current?.focus()
+    }
+  ];
+
+  // ---------- atalhos de teclado ----------
+  const latest = useRef<any>({});
+  latest.current = {
+    selectedRegion,
+    hasCell,
+    canGenerate,
+    unitCellWidth: unitCellWidth.state,
+    unitCellHeight: unitCellHeight.state,
+    history,
+    generateMesh,
+    generateJsonFile,
+    updateRegion,
+    duplicateRegion,
+    regions
+  };
+  useEffect(() => {
+    const editable = (target: EventTarget | null) =>
+      target instanceof HTMLElement &&
+      (target.isContentEditable || ['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName));
+    const onKey = (event: KeyboardEvent) => {
+      const l = latest.current;
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+      if (editable(event.target)) return;
+      if (mod && key === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) l.history.redoAction();
+        else l.history.undoAction();
+        return;
+      }
+      if (mod && key === 'y') {
+        event.preventDefault();
+        l.history.redoAction();
+        return;
+      }
+      if (mod && key === 's') {
+        event.preventDefault();
+        if (l.hasCell) l.generateJsonFile();
+        return;
+      }
+      if (mod && key === 'd') {
+        if (l.selectedRegion) {
+          event.preventDefault();
+          l.duplicateRegion(l.selectedRegion);
+        }
+        return;
+      }
+      if (mod || event.altKey) return;
+      if (event.key === '?') {
+        setShowShortcuts((v) => !v);
+        return;
+      }
+      if (event.key === 'Escape') {
+        setShowShortcuts(false);
+        setSelectedRegionId(null);
+        return;
+      }
+      if (!l.hasCell) return;
+      if (key === 'v') setTool('select');
+      else if (key === 's') setTool('supports');
+      else if (key === 'h') setTool('pan');
+      else if (key === 'f') viewportApi.current?.fit();
+      else if (event.key === '+' || event.key === '=') viewportApi.current?.zoomBy(1.25);
+      else if (event.key === '-' || event.key === '_') viewportApi.current?.zoomBy(1 / 1.25);
+      else if (key === 'g') {
+        if (l.canGenerate) l.generateMesh();
+      } else if ((event.key === 'Delete' || event.key === 'Backspace') && l.selectedRegion) {
+        event.preventDefault();
+        l.regions.set(l.regions.state.filter((r: IMeshRegion) => r.id !== l.selectedRegion.id));
+        setSelectedRegionId(null);
+      } else if (event.key.startsWith('Arrow') && l.selectedRegion) {
+        event.preventDefault();
+        const r = l.selectedRegion as IMeshRegion;
+        const delta = gridStep(l.unitCellWidth, l.unitCellHeight) * (event.shiftKey ? 100 : 10);
+        const clampX = (x: number) =>
+          Math.min(Math.max(0, x), Math.max(0, l.unitCellWidth - r.width));
+        const clampY = (y: number) =>
+          Math.min(Math.max(0, y), Math.max(0, l.unitCellHeight - r.height));
+        const round = (v: number) => Number(v.toPrecision(12));
+        // setas seguidas = um passo de desfazer, como digitar
+        markTyping();
+        if (event.key === 'ArrowLeft') l.updateRegion(r.id, { x: round(clampX(r.x - delta)) });
+        if (event.key === 'ArrowRight') l.updateRegion(r.id, { x: round(clampX(r.x + delta)) });
+        if (event.key === 'ArrowUp') l.updateRegion(r.id, { y: round(clampY(r.y + delta)) });
+        if (event.key === 'ArrowDown') l.updateRegion(r.id, { y: round(clampY(r.y - delta)) });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // modelo aberto ou criado: os modelos de célula saem da frente
+  useEffect(() => {
+    if (hasCell) setOpenSections((prev) => (prev.template ? { ...prev, template: false } : prev));
+  }, [hasCell]);
+
+  // região escolhida no desenho: abre a lista e mostra a linha dela
+  useEffect(() => {
+    if (!selectedRegionId) return;
+    setOpenSections((prev) => (prev.regions ? prev : { ...prev, regions: true }));
+    window.setTimeout(() => {
+      document
+        .getElementById(`region-row-${selectedRegionId}`)
+        ?.scrollIntoView({ block: 'nearest' });
+    }, 0);
+  }, [selectedRegionId]);
+
+  function toggleFace(faceIndex: number) {
+    const list = [...supportedFaces.state];
+    const at = list.indexOf(faceIndex);
+    if (at >= 0) list.splice(at, 1);
+    else list.push(faceIndex);
+    supportedFaces.set(list);
+  }
+
+  const templateSection = (
+    <Section
+      id="template"
+      title="Start from a template"
+      open={openSections.template}
+      onToggle={() => toggleSection('template')}
+    >
+      <div className="field">
+        <label htmlFor="templateKind">Cell</label>
+        <select
+          id="templateKind"
+          value={template.id}
+          onChange={(event) => {
+            setTemplateId(event.target.value);
+            setTemplateWarning(null);
+          }}
+        >
+          {CELL_TEMPLATES.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.label}
+            </option>
+          ))}
+        </select>
+        <div className="muted mg-hint">{template.description}</div>
+      </div>
+      <div className="mg-template-grid">
+        {template.params.map((param, index) => {
+          const groupStart = param.group && template.params[index - 1]?.group !== param.group;
+          const id = `template-${template.id}-${param.key}`;
+          return (
+            <div
+              key={param.key}
+              className="field"
+              data-wide={param.kind === 'choice' || undefined}
+              data-group-start={groupStart || undefined}
+            >
+              <label htmlFor={id}>
+                {param.label}
+                {paramUnit(param)}
+              </label>
+              {param.kind === 'choice' ? (
+                <select
+                  id={id}
+                  value={String(values[param.key])}
+                  onChange={(event) =>
+                    setTemplateValues({
+                      ...templateValues,
+                      [template.id]: { ...values, [param.key]: Number(event.target.value) }
+                    })
+                  }
+                >
+                  {param.options?.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <NumberField
+                  id={id}
+                  value={values[param.key]}
+                  step={param.kind === 'count' ? '1' : 'any'}
+                  error={templateErrors[param.key]}
+                  onChange={(value) =>
+                    setTemplateValues({
+                      ...templateValues,
+                      [template.id]: { ...values, [param.key]: value }
+                    })
+                  }
+                />
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {templateBlocker && !Object.values(templateErrors).some(Boolean) && (
+        <div role="alert" className="field-error">
+          {templateBlocker}
+        </div>
+      )}
+      {templateWarning && <div className="notice notice-warn">{templateWarning}</div>}
+      <div className="mg-item-actions">
+        {(hasCell || materials.state.length > 0) && (
+          <span className="muted mg-hint" style={{ marginRight: 'auto' }}>
+            Replaces the current model (Ctrl+Z undoes it).
+          </span>
+        )}
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={!!templateBlocker}
+          onClick={createFromTemplate}
+        >
+          Create cell
+        </button>
+      </div>
+    </Section>
+  );
+
   const meshStats = hasMesh
     ? `${elements.state.length} subvolumes · ${nodes.state.length} nodes · ${faces.state.length} faces · ${supportedFaces.state.length} restrained`
     : 'No mesh yet';
 
   return (
-    <div className="mg">
-      <aside className="mg-sidebar" aria-label="Model inputs">
-        <Section title="Unit cell">
-          <div className="field-row">
-            <div className="field">
-              <label htmlFor="unitCellWidth">Width{len}</label>
-              <NumberField
-                id="unitCellWidth"
-                min={0}
-                value={unitCellWidth.state}
-                onChange={(value) => unitCellWidth.set(value)}
-                error={
-                  unitCellWidth.state !== null && unitCellWidth.state <= 0
-                    ? 'Must be greater than 0.'
-                    : undefined
-                }
-              />
+    <div className="mg-wrap">
+      <StepBar steps={steps} />
+      {autosave.pending && (
+        <div role="status" className="mg-restore">
+          <span>
+            There is a model autosaved in this browser on{' '}
+            <strong>{new Date(autosave.pending.savedAt).toLocaleString()}</strong>
+            {autosave.pending.data.unitCellWidth
+              ? ` (${short(autosave.pending.data.unitCellWidth, 4)} × ${short(
+                  autosave.pending.data.unitCellHeight,
+                  4
+                )}, ${autosave.pending.data.regions.length} regions${
+                  autosave.pending.meshOmitted ? ', without the mesh' : ''
+                })`
+              : ''}
+            .
+          </span>
+          <button type="button" className="btn btn-primary" onClick={autosave.restore}>
+            Restore
+          </button>
+          <button type="button" className="btn" onClick={autosave.discard}>
+            Discard
+          </button>
+        </div>
+      )}
+      <div className="mg">
+        <aside ref={sidebarRef} className="mg-sidebar" aria-label="Model inputs">
+          {templateSection}
+          <Section
+            id="cell"
+            title="Unit cell"
+            open={openSections.cell}
+            onToggle={() => toggleSection('cell')}
+          >
+            <div className="field-row">
+              <div className="field">
+                <label htmlFor="unitCellWidth">Width{len}</label>
+                <NumberField
+                  id="unitCellWidth"
+                  min={0}
+                  value={unitCellWidth.state}
+                  onChange={(value) => unitCellWidth.set(value)}
+                  error={
+                    unitCellWidth.state !== null && unitCellWidth.state <= 0
+                      ? 'Must be greater than 0.'
+                      : undefined
+                  }
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="unitCellHeight">Height{len}</label>
+                <NumberField
+                  id="unitCellHeight"
+                  min={0}
+                  value={unitCellHeight.state}
+                  onChange={(value) => unitCellHeight.set(value)}
+                  error={
+                    unitCellHeight.state !== null && unitCellHeight.state <= 0
+                      ? 'Must be greater than 0.'
+                      : undefined
+                  }
+                />
+              </div>
             </div>
-            <div className="field">
-              <label htmlFor="unitCellHeight">Height{len}</label>
-              <NumberField
-                id="unitCellHeight"
-                min={0}
-                value={unitCellHeight.state}
-                onChange={(value) => unitCellHeight.set(value)}
-                error={
-                  unitCellHeight.state !== null && unitCellHeight.state <= 0
-                    ? 'Must be greater than 0.'
-                    : undefined
-                }
-              />
-            </div>
-          </div>
-        </Section>
+          </Section>
 
-        <Section title="Materials" count={materials.state.length}>
-          <div className="mg-list">
-            {materials.state.map((material) => {
-              const open = openMaterialId === material.id;
-              const errors = validation.materialErrors[material.id];
-              return (
-                <div key={material.id} className="mg-item" data-open={open}>
-                  <button
-                    type="button"
-                    className="mg-item-head"
-                    aria-expanded={open}
-                    onClick={() => setOpenMaterialId(open ? null : material.id)}
-                  >
-                    <span className="swatch" style={{ backgroundColor: material.color }} />
-                    <span className="mg-item-label">{material.label}</span>
-                    <span className="mg-item-meta mono">
-                      {errors ? (
-                        <span className="field-error">check values</span>
-                      ) : (
-                        <>
-                          <span className="sym">E</span> {short(material.young)} ·{' '}
-                          <span className="sym">ν</span> {short(material.poisson)}
-                        </>
-                      )}
-                    </span>
-                  </button>
-                  {open && (
-                    <div className="mg-item-body">
-                      <div className="field">
-                        <label htmlFor={`material-${material.id}-label`}>Name</label>
-                        <input
-                          type="text"
-                          id={`material-${material.id}-label`}
-                          value={material.label}
-                          onChange={(event) =>
-                            updateMaterial(material.id, { label: event.target.value })
-                          }
-                        />
-                      </div>
-                      <div className="field-row">
+          <Section
+            id="materials"
+            title="Materials"
+            count={materials.state.length}
+            open={openSections.materials}
+            onToggle={() => toggleSection('materials')}
+          >
+            <div className="mg-list">
+              {materials.state.map((material) => {
+                const open = openMaterialId === material.id;
+                const errors = validation.materialErrors[material.id];
+                return (
+                  <div key={material.id} className="mg-item" data-open={open}>
+                    <button
+                      type="button"
+                      className="mg-item-head"
+                      aria-expanded={open}
+                      onClick={() => setOpenMaterialId(open ? null : material.id)}
+                    >
+                      <span className="swatch" style={{ backgroundColor: material.color }} />
+                      <span className="mg-item-label">{material.label}</span>
+                      <span className="mg-item-meta mono">
+                        {errors ? (
+                          <span className="field-error">check values</span>
+                        ) : (
+                          <>
+                            <span className="sym">E</span> {short(material.young)} ·{' '}
+                            <span className="sym">ν</span> {short(material.poisson)}
+                          </>
+                        )}
+                      </span>
+                    </button>
+                    {open && (
+                      <div className="mg-item-body">
                         <div className="field">
-                          <label htmlFor={`material-${material.id}-young`}>
-                            Young <span className="sym">E</span>
-                            {stress}
-                          </label>
-                          <NumberField
-                            id={`material-${material.id}-young`}
-                            value={material.young}
-                            error={errors?.young}
-                            onChange={(value) => updateMaterial(material.id, { young: value })}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor={`material-${material.id}-poisson`}>
-                            Poisson <span className="sym">ν</span>
-                          </label>
-                          <NumberField
-                            id={`material-${material.id}-poisson`}
-                            value={material.poisson}
-                            error={errors?.poisson}
-                            onChange={(value) => updateMaterial(material.id, { poisson: value })}
-                          />
-                        </div>
-                      </div>
-                      <div className="field">
-                        <label htmlFor={`material-${material.id}-color`}>Color</label>
-                        <div className="mg-inline">
+                          <label htmlFor={`material-${material.id}-label`}>Name</label>
                           <input
-                            type="color"
-                            id={`material-${material.id}-color`}
-                            value={material.color}
+                            type="text"
+                            id={`material-${material.id}-label`}
+                            value={material.label}
                             onChange={(event) =>
-                              updateMaterial(material.id, { color: event.target.value })
+                              updateMaterial(material.id, { label: event.target.value })
                             }
                           />
+                        </div>
+                        <div className="field-row">
+                          <div className="field">
+                            <label htmlFor={`material-${material.id}-young`}>
+                              Young <span className="sym">E</span>
+                              {stress}
+                            </label>
+                            <NumberField
+                              id={`material-${material.id}-young`}
+                              value={material.young}
+                              error={errors?.young}
+                              onChange={(value) => updateMaterial(material.id, { young: value })}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor={`material-${material.id}-poisson`}>
+                              Poisson <span className="sym">ν</span>
+                            </label>
+                            <NumberField
+                              id={`material-${material.id}-poisson`}
+                              value={material.poisson}
+                              error={errors?.poisson}
+                              onChange={(value) => updateMaterial(material.id, { poisson: value })}
+                            />
+                          </div>
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`material-${material.id}-color`}>Color</label>
+                          <div className="mg-inline">
+                            <input
+                              type="color"
+                              id={`material-${material.id}-color`}
+                              value={material.color}
+                              onChange={(event) =>
+                                updateMaterial(material.id, { color: event.target.value })
+                              }
+                            />
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              aria-label="Random color"
+                              title="Random color"
+                              onClick={() =>
+                                updateMaterial(material.id, { color: generateColor() })
+                              }
+                            >
+                              <Icon icon="refresh" color="currentColor" size="14px" />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="mg-item-actions">
                           <button
                             type="button"
-                            className="icon-btn"
-                            aria-label="Random color"
-                            title="Random color"
-                            onClick={() => updateMaterial(material.id, { color: generateColor() })}
+                            className="btn"
+                            onClick={() => {
+                              materials.set(
+                                materials.state.filter((mat) => mat.id !== material.id)
+                              );
+                              setOpenMaterialId(null);
+                            }}
                           >
-                            <Icon icon="refresh" color="currentColor" size="14px" />
+                            <Icon icon="trash" color="currentColor" size="14px" />
+                            Delete material
                           </button>
                         </div>
                       </div>
-                      <div className="mg-item-actions">
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => {
-                            materials.set(materials.state.filter((mat) => mat.id !== material.id));
-                            setOpenMaterialId(null);
-                          }}
-                        >
-                          <Icon icon="trash" color="currentColor" size="14px" />
-                          Delete material
-                        </button>
-                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <button type="button" className="btn btn-block" onClick={addMaterial}>
+              + Add material
+            </button>
+          </Section>
+
+          <Section
+            id="regions"
+            title="Regions"
+            count={regions.state.length}
+            open={openSections.regions}
+            onToggle={() => toggleSection('regions')}
+          >
+            {regions.state.length > 6 && (
+              <div className="field-row">
+                <input
+                  type="text"
+                  aria-label="Filter regions by name"
+                  placeholder="Filter by name…"
+                  value={regionQuery}
+                  onChange={(event) => setRegionQuery(event.target.value)}
+                />
+                <select
+                  aria-label="Filter regions by material"
+                  value={regionMaterialFilter}
+                  onChange={(event) => setRegionMaterialFilter(event.target.value)}
+                >
+                  <option value="">All materials</option>
+                  {materialOptions}
+                </select>
+              </div>
+            )}
+            {regions.state.length > 0 && (
+              <ul className="mg-region-list" aria-label="Regions">
+                {filteredRegions.map((region) => {
+                  const material = materialById[region.materialId];
+                  const selected = region.id === selectedRegionId;
+                  return (
+                    <li key={region.id} id={`region-row-${region.id}`}>
+                      <button
+                        type="button"
+                        className="mg-region-row"
+                        aria-pressed={selected}
+                        title={region.label}
+                        onClick={() => setSelectedRegionId(selected ? null : region.id)}
+                      >
+                        <span
+                          className="swatch"
+                          style={{ backgroundColor: material?.color ?? 'transparent' }}
+                        />
+                        <span className="mg-item-label">{region.label}</span>
+                        {validation.regionErrors[region.id] ? (
+                          <span className="field-error">no material</span>
+                        ) : (
+                          <span className="mg-item-meta mono">
+                            {short(region.width, 4)}×{short(region.height, 4)}
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+                {filteredRegions.length === 0 && (
+                  <li className="muted" style={{ padding: '6px 8px' }}>
+                    No region matches the filter.
+                  </li>
+                )}
+              </ul>
+            )}
+
+            {selectedRegion && !circle.state.showCircleInputs && (
+              <div className="mg-editor" aria-label={`Edit ${selectedRegion.label}`}>
+                <div className="mg-editor-head">
+                  <span className="eyebrow">Selected region</span>
+                  <div className="mg-inline">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={`Duplicate ${selectedRegion.label}`}
+                      title="Duplicate region"
+                      onClick={() => duplicateRegion(selectedRegion)}
+                    >
+                      <Icon icon="copy" color="currentColor" size="14px" />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={`Delete ${selectedRegion.label}`}
+                      title="Delete region"
+                      onClick={() => {
+                        regions.set(regions.state.filter((reg) => reg.id !== selectedRegion.id));
+                        setSelectedRegionId(null);
+                      }}
+                    >
+                      <Icon icon="trash" color="currentColor" size="14px" />
+                    </button>
+                  </div>
+                </div>
+                <div className="field">
+                  <label htmlFor={`region-${selectedRegion.id}-label`}>Name</label>
+                  <input
+                    type="text"
+                    id={`region-${selectedRegion.id}-label`}
+                    value={selectedRegion.label}
+                    onChange={(event) =>
+                      updateRegion(selectedRegion.id, { label: event.target.value })
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor={`region-${selectedRegion.id}-material`}>Material</label>
+                  <select
+                    id={`region-${selectedRegion.id}-material`}
+                    value={selectedRegion.materialId}
+                    aria-invalid={validation.regionErrors[selectedRegion.id] ? true : undefined}
+                    onChange={(event) =>
+                      updateRegion(selectedRegion.id, { materialId: event.target.value })
+                    }
+                  >
+                    <option value="">Choose…</option>
+                    {materialOptions}
+                  </select>
+                  {validation.regionErrors[selectedRegion.id] && (
+                    <div role="alert" className="field-error">
+                      {validation.regionErrors[selectedRegion.id]}
                     </div>
                   )}
                 </div>
-              );
-            })}
-          </div>
-          <button type="button" className="btn btn-block" onClick={addMaterial}>
-            + Add material
-          </button>
-        </Section>
+                <div className="field-row">
+                  <div className="field">
+                    <label htmlFor={`region-${selectedRegion.id}-x`}>x₀{len}</label>
+                    <NumberField
+                      id={`region-${selectedRegion.id}-x`}
+                      emptyValue={0}
+                      value={selectedRegion.x}
+                      onChange={(value) => updateRegion(selectedRegion.id, { x: value ?? 0 })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor={`region-${selectedRegion.id}-y`}>y₀{len}</label>
+                    <NumberField
+                      id={`region-${selectedRegion.id}-y`}
+                      emptyValue={0}
+                      value={selectedRegion.y}
+                      onChange={(value) => updateRegion(selectedRegion.id, { y: value ?? 0 })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor={`region-${selectedRegion.id}-width`}>Width{len}</label>
+                    <NumberField
+                      id={`region-${selectedRegion.id}-width`}
+                      emptyValue={0}
+                      value={selectedRegion.width}
+                      onChange={(newValue) => {
+                        let value = newValue ?? 0;
+                        if (unitCellWidth.state && selectedRegion.x + value > unitCellWidth.state) {
+                          value = unitCellWidth.state - selectedRegion.x;
+                        }
+                        updateRegion(selectedRegion.id, { width: value });
+                      }}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor={`region-${selectedRegion.id}-height`}>Height{len}</label>
+                    <NumberField
+                      id={`region-${selectedRegion.id}-height`}
+                      emptyValue={0}
+                      value={selectedRegion.height}
+                      onChange={(value) => updateRegion(selectedRegion.id, { height: value ?? 0 })}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
 
-        <Section title="Regions" count={regions.state.length}>
-          {regions.state.length > 6 && (
-            <div className="field-row">
-              <input
-                type="text"
-                aria-label="Filter regions by name"
-                placeholder="Filter by name…"
-                value={regionQuery}
-                onChange={(event) => setRegionQuery(event.target.value)}
-              />
-              <select
-                aria-label="Filter regions by material"
-                value={regionMaterialFilter}
-                onChange={(event) => setRegionMaterialFilter(event.target.value)}
-              >
-                <option value="">All materials</option>
-                {materialOptions}
-              </select>
-            </div>
-          )}
-          {regions.state.length > 0 && (
-            <ul className="mg-region-list" aria-label="Regions">
-              {filteredRegions.map((region) => {
-                const material = materialById[region.materialId];
-                const selected = region.id === selectedRegionId;
-                return (
-                  <li key={region.id}>
-                    <button
-                      type="button"
-                      className="mg-region-row"
-                      aria-pressed={selected}
-                      title={region.label}
-                      onClick={() => setSelectedRegionId(selected ? null : region.id)}
-                    >
-                      <span
-                        className="swatch"
-                        style={{ backgroundColor: material?.color ?? 'transparent' }}
+            {circle.state.showCircleInputs ? (
+              <div className="mg-editor" aria-label="Circular inclusion">
+                <div className="mg-editor-head">
+                  <span className="eyebrow">Circular inclusion</span>
+                </div>
+                <div className="notice notice-warn">Replaces all current regions.</div>
+                <fieldset className="mg-fieldset">
+                  <legend className="field-label">Subdivision</legend>
+                  <label className="check">
+                    <input
+                      type="radio"
+                      name="circleType"
+                      checked={circle.state.type === 'grid'}
+                      onChange={() => circle.set({ ...circle.state, type: 'grid' })}
+                    />
+                    Grid
+                  </label>
+                  <label className="check">
+                    <input
+                      type="radio"
+                      name="circleType"
+                      checked={circle.state.type === 'radial'}
+                      onChange={() => circle.set({ ...circle.state, type: 'radial' })}
+                    />
+                    Radial
+                  </label>
+                </fieldset>
+                <div className="field-row">
+                  <div className="field">
+                    <label htmlFor="radius">Volume fraction</label>
+                    <NumberField
+                      id="radius"
+                      emptyValue={0}
+                      value={circle.state.fraction}
+                      onChange={(newValue) => {
+                        const value = newValue ?? 0;
+                        circle.set({
+                          ...circle.state,
+                          radius:
+                            Math.sqrt(value / Math.PI) *
+                            Math.min(unitCellHeight.state || 0, unitCellWidth.state || 0),
+                          fraction: value
+                        });
+                      }}
+                    />
+                  </div>
+                  {circle.state.type === 'grid' ? (
+                    <div className="field">
+                      <label htmlFor="circleDivisions">Divisions</label>
+                      <NumberField
+                        id="circleDivisions"
+                        emptyValue={0}
+                        step="1"
+                        value={circle.state.circleDivisions}
+                        onChange={(value) =>
+                          circle.set({ ...circle.state, circleDivisions: value ?? 0 })
+                        }
                       />
-                      <span className="mg-item-label">{region.label}</span>
-                      {validation.regionErrors[region.id] ? (
-                        <span className="field-error">no material</span>
-                      ) : (
-                        <span className="mg-item-meta mono">
-                          {short(region.width, 4)}×{short(region.height, 4)}
-                        </span>
-                      )}
-                    </button>
-                  </li>
-                );
-              })}
-              {filteredRegions.length === 0 && (
-                <li className="muted" style={{ padding: '6px 8px' }}>
-                  No region matches the filter.
-                </li>
-              )}
-            </ul>
-          )}
-
-          {selectedRegion && !circle.state.showCircleInputs && (
-            <div className="mg-editor" aria-label={`Edit ${selectedRegion.label}`}>
-              <div className="mg-editor-head">
-                <span className="eyebrow">Selected region</span>
-                <div className="mg-inline">
+                    </div>
+                  ) : (
+                    <div className="field">
+                      <label htmlFor="edges">Edges</label>
+                      <NumberField
+                        id="edges"
+                        emptyValue={0}
+                        step="1"
+                        value={circle.state.edges}
+                        onChange={(value) => circle.set({ ...circle.state, edges: value ?? 0 })}
+                      />
+                    </div>
+                  )}
+                </div>
+                <div className="field">
+                  <label htmlFor="circleMaterial">Inclusion material</label>
+                  <select
+                    id="circleMaterial"
+                    value={circle.state.circleMaterialId}
+                    onChange={(event) =>
+                      circle.set({ ...circle.state, circleMaterialId: event.target.value })
+                    }
+                  >
+                    <option value="">Choose…</option>
+                    {materialOptions}
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="rectangleMaterial">Matrix material</label>
+                  <select
+                    id="rectangleMaterial"
+                    value={circle.state.rectangleMaterialId}
+                    onChange={(event) =>
+                      circle.set({ ...circle.state, rectangleMaterialId: event.target.value })
+                    }
+                  >
+                    <option value="">Choose…</option>
+                    {materialOptions}
+                  </select>
+                </div>
+                <div className="mg-item-actions">
                   <button
                     type="button"
-                    className="icon-btn"
-                    aria-label={`Duplicate ${selectedRegion.label}`}
-                    title="Duplicate region"
-                    onClick={() => duplicateRegion(selectedRegion)}
+                    className="btn"
+                    onClick={() => circle.set({ ...circle.state, showCircleInputs: false })}
                   >
-                    <Icon icon="copy" color="currentColor" size="14px" />
+                    Cancel
                   </button>
                   <button
                     type="button"
-                    className="icon-btn"
-                    aria-label={`Delete ${selectedRegion.label}`}
-                    title="Delete region"
+                    className="btn btn-primary"
+                    disabled={
+                      !circle.state.circleMaterialId ||
+                      !circle.state.rectangleMaterialId ||
+                      !(circle.state.fraction > 0) ||
+                      (circle.state.type === 'grid'
+                        ? !(circle.state.circleDivisions > 0)
+                        : !(circle.state.edges > 0))
+                    }
+                    title="Replaces all regions with a circle inclusion"
                     onClick={() => {
-                      regions.set(regions.state.filter((reg) => reg.id !== selectedRegion.id));
+                      generateCircle();
                       setSelectedRegionId(null);
                     }}
                   >
-                    <Icon icon="trash" color="currentColor" size="14px" />
+                    Generate circle
                   </button>
                 </div>
               </div>
-              <div className="field">
-                <label htmlFor={`region-${selectedRegion.id}-label`}>Name</label>
-                <input
-                  type="text"
-                  id={`region-${selectedRegion.id}-label`}
-                  value={selectedRegion.label}
-                  onChange={(event) =>
-                    updateRegion(selectedRegion.id, { label: event.target.value })
-                  }
-                />
-              </div>
-              <div className="field">
-                <label htmlFor={`region-${selectedRegion.id}-material`}>Material</label>
-                <select
-                  id={`region-${selectedRegion.id}-material`}
-                  value={selectedRegion.materialId}
-                  aria-invalid={validation.regionErrors[selectedRegion.id] ? true : undefined}
-                  onChange={(event) =>
-                    updateRegion(selectedRegion.id, { materialId: event.target.value })
-                  }
-                >
-                  <option value="">Choose…</option>
-                  {materialOptions}
-                </select>
-                {validation.regionErrors[selectedRegion.id] && (
-                  <div role="alert" className="field-error">
-                    {validation.regionErrors[selectedRegion.id]}
-                  </div>
-                )}
-              </div>
+            ) : (
               <div className="field-row">
-                <div className="field">
-                  <label htmlFor={`region-${selectedRegion.id}-x`}>x₀{len}</label>
-                  <NumberField
-                    id={`region-${selectedRegion.id}-x`}
-                    emptyValue={0}
-                    value={selectedRegion.x}
-                    onChange={(value) => updateRegion(selectedRegion.id, { x: value ?? 0 })}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor={`region-${selectedRegion.id}-y`}>y₀{len}</label>
-                  <NumberField
-                    id={`region-${selectedRegion.id}-y`}
-                    emptyValue={0}
-                    value={selectedRegion.y}
-                    onChange={(value) => updateRegion(selectedRegion.id, { y: value ?? 0 })}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor={`region-${selectedRegion.id}-width`}>Width{len}</label>
-                  <NumberField
-                    id={`region-${selectedRegion.id}-width`}
-                    emptyValue={0}
-                    value={selectedRegion.width}
-                    onChange={(newValue) => {
-                      let value = newValue ?? 0;
-                      if (unitCellWidth.state && selectedRegion.x + value > unitCellWidth.state) {
-                        value = unitCellWidth.state - selectedRegion.x;
-                      }
-                      updateRegion(selectedRegion.id, { width: value });
-                    }}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor={`region-${selectedRegion.id}-height`}>Height{len}</label>
-                  <NumberField
-                    id={`region-${selectedRegion.id}-height`}
-                    emptyValue={0}
-                    value={selectedRegion.height}
-                    onChange={(value) => updateRegion(selectedRegion.id, { height: value ?? 0 })}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {circle.state.showCircleInputs ? (
-            <div className="mg-editor" aria-label="Circular inclusion">
-              <div className="mg-editor-head">
-                <span className="eyebrow">Circular inclusion</span>
-              </div>
-              <div className="notice notice-warn">Replaces all current regions.</div>
-              <fieldset className="mg-fieldset">
-                <legend className="field-label">Subdivision</legend>
-                <label className="check">
-                  <input
-                    type="radio"
-                    name="circleType"
-                    checked={circle.state.type === 'grid'}
-                    onChange={() => circle.set({ ...circle.state, type: 'grid' })}
-                  />
-                  Grid
-                </label>
-                <label className="check">
-                  <input
-                    type="radio"
-                    name="circleType"
-                    checked={circle.state.type === 'radial'}
-                    onChange={() => circle.set({ ...circle.state, type: 'radial' })}
-                  />
-                  Radial
-                </label>
-              </fieldset>
-              <div className="field-row">
-                <div className="field">
-                  <label htmlFor="radius">Volume fraction</label>
-                  <NumberField
-                    id="radius"
-                    emptyValue={0}
-                    value={circle.state.fraction}
-                    onChange={(newValue) => {
-                      const value = newValue ?? 0;
-                      circle.set({
-                        ...circle.state,
-                        radius:
-                          Math.sqrt(value / Math.PI) *
-                          Math.min(unitCellHeight.state || 0, unitCellWidth.state || 0),
-                        fraction: value
-                      });
-                    }}
-                  />
-                </div>
-                {circle.state.type === 'grid' ? (
-                  <div className="field">
-                    <label htmlFor="circleDivisions">Divisions</label>
-                    <NumberField
-                      id="circleDivisions"
-                      emptyValue={0}
-                      step="1"
-                      value={circle.state.circleDivisions}
-                      onChange={(value) =>
-                        circle.set({ ...circle.state, circleDivisions: value ?? 0 })
-                      }
-                    />
-                  </div>
-                ) : (
-                  <div className="field">
-                    <label htmlFor="edges">Edges</label>
-                    <NumberField
-                      id="edges"
-                      emptyValue={0}
-                      step="1"
-                      value={circle.state.edges}
-                      onChange={(value) => circle.set({ ...circle.state, edges: value ?? 0 })}
-                    />
-                  </div>
-                )}
-              </div>
-              <div className="field">
-                <label htmlFor="circleMaterial">Inclusion material</label>
-                <select
-                  id="circleMaterial"
-                  value={circle.state.circleMaterialId}
-                  onChange={(event) =>
-                    circle.set({ ...circle.state, circleMaterialId: event.target.value })
-                  }
-                >
-                  <option value="">Choose…</option>
-                  {materialOptions}
-                </select>
-              </div>
-              <div className="field">
-                <label htmlFor="rectangleMaterial">Matrix material</label>
-                <select
-                  id="rectangleMaterial"
-                  value={circle.state.rectangleMaterialId}
-                  onChange={(event) =>
-                    circle.set({ ...circle.state, rectangleMaterialId: event.target.value })
-                  }
-                >
-                  <option value="">Choose…</option>
-                  {materialOptions}
-                </select>
-              </div>
-              <div className="mg-item-actions">
                 <button
                   type="button"
                   className="btn"
-                  onClick={() => circle.set({ ...circle.state, showCircleInputs: false })}
+                  onClick={addRegion}
+                  disabled={!unitCellWidth.state || !unitCellHeight.state}
                 >
-                  Cancel
+                  + Rectangle
                 </button>
                 <button
                   type="button"
-                  className="btn btn-primary"
+                  className="btn"
                   disabled={
-                    !circle.state.circleMaterialId ||
-                    !circle.state.rectangleMaterialId ||
-                    !(circle.state.fraction > 0) ||
-                    (circle.state.type === 'grid'
-                      ? !(circle.state.circleDivisions > 0)
-                      : !(circle.state.edges > 0))
+                    !unitCellWidth.state || !unitCellHeight.state || materials.state.length === 0
                   }
-                  title="Replaces all regions with a circle inclusion"
-                  onClick={() => {
-                    generateCircle();
-                    setSelectedRegionId(null);
-                  }}
+                  onClick={() => circle.set({ ...circle.state, showCircleInputs: true })}
                 >
-                  Generate circle
+                  + Circle…
                 </button>
               </div>
-            </div>
-          ) : (
-            <div className="field-row">
-              <button
-                type="button"
-                className="btn"
-                onClick={addRegion}
-                disabled={!unitCellWidth.state || !unitCellHeight.state}
-              >
-                + Rectangle
-              </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={
-                  !unitCellWidth.state || !unitCellHeight.state || materials.state.length === 0
-                }
-                onClick={() => circle.set({ ...circle.state, showCircleInputs: true })}
-              >
-                + Circle…
-              </button>
-            </div>
-          )}
-        </Section>
+            )}
+          </Section>
 
-        <Section title="Boundary conditions">
-          <fieldset className="mg-fieldset">
-            <legend className="field-label">Support</legend>
-            {SUPPORTS.map((support) => (
-              <label key={support.value} className="check" title={support.hint}>
-                <input
-                  type="radio"
-                  id={`${support.value}Support`}
-                  name="support"
-                  value={support.value}
-                  checked={supportType.state === support.value}
-                  onChange={() => {
-                    supportType.set(support.value);
-                    if (support.value !== 'none') {
-                      stuffToShow.set({ ...stuffToShow.state, supports: true });
-                    }
-                  }}
-                />
-                {support.label}
-              </label>
-            ))}
-          </fieldset>
-          <fieldset className="mg-fieldset">
-            <legend className="field-label">Periodicity</legend>
-            <label className="check">
-              <input
-                type="checkbox"
-                id="horizontal"
-                checked={periodicity.state.horizontal}
-                onChange={() =>
-                  periodicity.set({
-                    ...periodicity.state,
-                    horizontal: !periodicity.state.horizontal
-                  })
-                }
-              />
-              Horizontal (x₁)
-            </label>
-            <label className="check">
-              <input
-                type="checkbox"
-                id="vertical"
-                checked={periodicity.state.vertical}
-                onChange={() =>
-                  periodicity.set({ ...periodicity.state, vertical: !periodicity.state.vertical })
-                }
-              />
-              Vertical (x₂)
-            </label>
-          </fieldset>
-        </Section>
-
-        <Section title="Mesh">
-          <div className="field-row">
-            <div className="field">
-              <label htmlFor="maxElemSize">Max size{len}</label>
-              <NumberField
-                id="maxElemSize"
-                emptyValue={0}
-                value={maxElemSize.state}
-                onChange={(value) => maxElemSize.set(value ?? 0)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="minElemSize">Min size{len}</label>
-              <NumberField
-                id="minElemSize"
-                emptyValue={0}
-                value={minElemSize.state}
-                onChange={(value) => minElemSize.set(value ?? 0)}
-              />
-            </div>
-          </div>
-          <div className="field">
-            <label htmlFor="divisionsByRegion">Divisions per region</label>
-            <NumberField
-              id="divisionsByRegion"
-              emptyValue={1}
-              step="1"
-              min={1}
-              value={divisionsByRegion.state}
-              onChange={(value) => divisionsByRegion.set(value || 1)}
-            />
-          </div>
-          <button
-            type="button"
-            className={meshStale || !hasMesh ? 'btn btn-primary btn-block' : 'btn btn-block'}
-            onClick={() => generateMesh()}
-            disabled={!unitCellWidth.state || !unitCellHeight.state || regions.state.length === 0}
+          <Section
+            id="boundary"
+            title="Boundary conditions"
+            open={openSections.boundary}
+            onToggle={() => toggleSection('boundary')}
           >
-            {hasMesh ? 'Regenerate mesh' : 'Generate mesh'}
-          </button>
-          <div className="muted mono" style={{ fontSize: 'var(--text-sm)' }}>
-            {meshStale ? 'Out of date · ' : ''}
-            {meshStats}
-          </div>
-        </Section>
-      </aside>
-
-      <section className="mg-view" aria-label="Unit cell view">
-        <div className="mg-toolbar" role="toolbar" aria-label="View options">
-          <span className="mg-toolbar-label">Show</span>
-          {LAYERS.map((layer) => {
-            const on = (stuffToShow.state as any)[layer.key];
-            return (
-              <button
-                key={layer.key}
-                type="button"
-                className="mg-chip"
-                aria-pressed={on}
-                onClick={() => stuffToShow.set({ ...stuffToShow.state, [layer.key]: !on })}
-              >
-                {layer.label}
-              </button>
-            );
-          })}
-          <span style={{ flex: 1 }} />
-          <button
-            type="button"
-            className="icon-btn icon-btn-dark"
-            aria-label="Zoom out"
-            title="Zoom out"
-            onClick={() => extraZoom.set(extraZoom.state / 1.1)}
-          >
-            <Icon icon="zoom-out" size="16px" color="currentColor" />
-          </button>
-          <button
-            type="button"
-            className="icon-btn icon-btn-dark"
-            aria-label="Zoom in"
-            title="Zoom in"
-            onClick={() => extraZoom.set(extraZoom.state * 1.1)}
-          >
-            <Icon icon="zoom-in" size="16px" color="currentColor" />
-          </button>
-          <button
-            type="button"
-            className="icon-btn icon-btn-dark"
-            aria-label="Fit to view"
-            title="Fit to view"
-            onClick={() => extraZoom.set(1)}
-          >
-            <Icon icon="refresh" size="16px" color="currentColor" />
-          </button>
-        </div>
-
-        <div ref={viewportRef} className="mg-canvas">
-          {meshStale && (
-            <div role="status" className="mg-stale">
-              The inputs changed after the last mesh. The mesh is out of date.
-              <button type="button" className="btn" onClick={() => generateMesh()}>
-                Regenerate mesh
-              </button>
-            </div>
-          )}
-          {unitCellWidth.state || unitCellHeight.state ? (
-            <div
-              className="mg-cell"
-              style={{
-                width: (unitCellWidth.state || 0) * zoom,
-                height: (unitCellHeight.state || 0) * zoom
-              }}
-            >
-              {regions.state.map((region) => (
-                <div
-                  key={region.id}
-                  className="mg-region"
-                  data-selected={region.id === selectedRegionId}
-                  style={{
-                    top: region.y * zoom,
-                    left: region.x * zoom,
-                    width: region.width * zoom,
-                    height: region.height * zoom,
-                    backgroundColor: materialById[region.materialId]?.color || '#ffffff'
-                  }}
-                >
-                  {(stuffToShow.state.regionsMaterials || stuffToShow.state.regionsLabels) && (
-                    <span className="mg-tag">
-                      {stuffToShow.state.regionsMaterials &&
-                        `${materialById[region.materialId]?.label}`}
-                      {stuffToShow.state.regionsMaterials && stuffToShow.state.regionsLabels
-                        ? ' · '
-                        : ''}
-                      {stuffToShow.state.regionsLabels && `${region.label}`}
-                    </span>
-                  )}
-                </div>
-              ))}
-              {stuffToShow.state.elements &&
-                elements.state.length > 0 &&
-                elements.state.map((element, index) => {
-                  const w = (nodes.state[element[2]][0] - nodes.state[element[3]][0]) * zoom;
-                  const h = (nodes.state[element[1]][1] - nodes.state[element[3]][1]) * zoom;
-                  // só mostra o número quando cabe no subvolume (evita a mancha em malhas finas)
-                  const fits = w >= String(index + 1).length * 6 + 4 && h >= 11;
-                  return (
-                    <div
-                      key={index}
-                      className="mg-subvolume"
-                      style={{
-                        left: nodes.state[element[3]][0] * zoom,
-                        top: nodes.state[element[3]][1] * zoom,
-                        width: w,
-                        height: h
-                      }}
-                    >
-                      {stuffToShow.state.elementsIds && fits && (
-                        <span className="mg-id">{index + 1}</span>
-                      )}
-                    </div>
-                  );
-                })}
-              {stuffToShow.state.nodesIds &&
-                nodes.state.length > 0 &&
-                nodes.state.map((node, index) => (
-                  <div
-                    key={index}
-                    className="mg-node"
-                    style={{ left: node[0] * zoom - 2, top: node[1] * zoom - 2 }}
-                  >
-                    <span className="mg-id mg-node-id">{index + 1}</span>
-                  </div>
-                ))}
-              {stuffToShow.state.facesIds &&
-                faces.state.length > 0 &&
-                faces.state.map((face, index) => (
-                  <div
-                    key={index}
-                    className="mg-marker"
-                    style={{
-                      left:
-                        ((nodes.state[face[1]][0] + nodes.state[face[0]][0]) / 2) * zoom -
-                        (nodes.state[face[1]][0] === nodes.state[face[0]][0] ? 10 : 0),
-                      top:
-                        ((nodes.state[face[1]][1] + nodes.state[face[0]][1]) / 2) * zoom -
-                        (nodes.state[face[1]][1] === nodes.state[face[0]][1] ? 10 : 0)
+            <fieldset className="mg-fieldset">
+              <legend className="field-label">Support</legend>
+              {SUPPORTS.map((support) => (
+                <label key={support.value} className="check" title={support.hint}>
+                  <input
+                    type="radio"
+                    id={`${support.value}Support`}
+                    name="support"
+                    value={support.value}
+                    checked={supportType.state === support.value}
+                    onChange={() => {
+                      supportType.set(support.value);
+                      if (support.value !== 'none') {
+                        stuffToShow.set({ ...stuffToShow.state, supports: true });
+                      }
                     }}
-                  >
-                    <span className="mg-id">{correctedFacesIds.state[index] + 1}</span>
-                  </div>
-                ))}
-              {stuffToShow.state.borderFacesIds &&
-                faces.state.length > 0 &&
-                faces.state.map((face, index) => {
-                  let numberOfAppearences = 0;
-                  for (let i = 0; i < elementsFaces.state.length; i++) {
-                    if (elementsFaces.state[i].includes(index)) numberOfAppearences++;
+                  />
+                  {support.label}
+                </label>
+              ))}
+            </fieldset>
+            <fieldset className="mg-fieldset">
+              <legend className="field-label">Periodicity</legend>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  id="horizontal"
+                  checked={periodicity.state.horizontal}
+                  onChange={() =>
+                    periodicity.set({
+                      ...periodicity.state,
+                      horizontal: !periodicity.state.horizontal
+                    })
                   }
-                  if (numberOfAppearences !== 1) return null;
-                  return (
-                    <div
-                      key={index}
-                      className="mg-marker"
-                      style={{
-                        left:
-                          ((nodes.state[face[1]][0] + nodes.state[face[0]][0]) / 2) * zoom -
-                          (nodes.state[face[1]][0] === nodes.state[face[0]][0] ? 10 : 0),
-                        top:
-                          ((nodes.state[face[1]][1] + nodes.state[face[0]][1]) / 2) * zoom -
-                          (nodes.state[face[1]][1] === nodes.state[face[0]][1] ? 10 : 0)
-                      }}
-                    >
-                      <span className="mg-id">{correctedFacesIds.state[index] + 1}</span>
-                    </div>
-                  );
-                })}
-              {stuffToShow.state.supports &&
-                supportedFaces.state.map((faceIndex) => {
-                  const a = nodes.state[faces.state[faceIndex]?.[0]];
-                  const b = nodes.state[faces.state[faceIndex]?.[1]];
-                  if (!a || !b) return null;
-                  const vertical = a[0] === b[0];
-                  const x0 = Math.min(a[0], b[0]) * zoom;
-                  const y0 = Math.min(a[1], b[1]) * zoom;
-                  const length = (vertical ? Math.abs(a[1] - b[1]) : Math.abs(a[0] - b[0])) * zoom;
-                  const midX = ((a[0] + b[0]) / 2) * zoom;
-                  const midY = ((a[1] + b[1]) / 2) * zoom;
-                  // símbolo sempre para fora da célula: em cima, embaixo, à esquerda ou à direita
-                  const tol = 1e-9 * Math.max(unitCellWidth.state || 1, unitCellHeight.state || 1);
-                  const rotation = vertical
-                    ? Math.abs(a[0]) <= tol
-                      ? 90
-                      : -90
-                    : Math.abs(a[1]) <= tol
-                    ? 180
-                    : 0;
-                  return (
-                    <div key={faceIndex}>
-                      {/* a face restringida, realçada em toda a extensão */}
-                      <div
-                        className="mg-support-face"
-                        style={
-                          vertical
-                            ? { left: x0 - 2, top: y0, width: 4, height: length }
-                            : { left: x0, top: y0 - 2, width: length, height: 4 }
-                        }
-                      />
-                      {/* símbolo de apoio (triângulo com base hachurada), com a ponta no meio da face */}
-                      <svg
-                        className="mg-support-pin"
-                        width="22"
-                        height="22"
-                        viewBox="0 0 22 22"
-                        aria-hidden="true"
-                        style={{
-                          left: midX - 11,
-                          top: midY,
-                          transform: rotation ? `rotate(${rotation}deg)` : undefined,
-                          transformOrigin: '11px 0px'
-                        }}
-                      >
-                        <path
-                          d="M11 1 L3 15 H19 Z"
-                          fill="#f0b35a"
-                          stroke="#14181f"
-                          strokeWidth="1.5"
-                        />
-                        <path
-                          d="M2 18 H20 M4 18 L2 21 M8 18 L6 21 M12 18 L10 21 M16 18 L14 21 M20 18 L18 21"
-                          stroke="#f0b35a"
-                          strokeWidth="1.5"
-                          fill="none"
-                        />
-                      </svg>
-                    </div>
-                  );
-                })}
+                />
+                Horizontal (x₁)
+              </label>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  id="vertical"
+                  checked={periodicity.state.vertical}
+                  onChange={() =>
+                    periodicity.set({ ...periodicity.state, vertical: !periodicity.state.vertical })
+                  }
+                />
+                Vertical (x₂)
+              </label>
+            </fieldset>
+            <div className="mg-support-info">
+              <span className="muted">
+                {hasMesh
+                  ? `${supportedFaces.state.length} restrained face${
+                      supportedFaces.state.length === 1 ? '' : 's'
+                    }. The support type applies when the mesh is generated; then click faces in the view to add or remove supports.`
+                  : 'The support type applies when the mesh is generated.'}
+              </span>
+              <button
+                type="button"
+                className="btn"
+                disabled={!hasMesh}
+                aria-pressed={tool === 'supports'}
+                onClick={() => setTool(tool === 'supports' ? 'select' : 'supports')}
+              >
+                {tool === 'supports' ? 'Done picking faces' : 'Pick faces in the view (S)'}
+              </button>
             </div>
-          ) : (
-            <div className="mg-empty">
-              <strong>No unit cell yet</strong>
-              <span>Open a .json model or .fvt mesh, or set the cell width and height.</span>
-            </div>
-          )}
-          {(unitCellWidth.state || 0) > 0 && (unitCellHeight.state || 0) > 0 && (
-            <div className="mg-dims mono" aria-hidden="true">
-              {short(unitCellWidth.state)} × {short(unitCellHeight.state)}
-              {units.length ? ` ${units.length}` : ''}
-            </div>
-          )}
-        </div>
+          </Section>
 
-        <div className="mg-actionbar">
-          <div className="mg-inline">
-            <label htmlFor="faceSupport" className="mg-toolbar-label">
-              Toggle support on face
-            </label>
-            <input
-              ref={faceSupportRef}
-              type="number"
-              id="faceSupport"
-              min={1}
-              style={{ width: '80px' }}
-              disabled={!hasMesh}
-            />
+          <Section
+            id="mesh"
+            title="Mesh"
+            open={openSections.mesh}
+            onToggle={() => toggleSection('mesh')}
+          >
+            <div className="field-row">
+              <div className="field">
+                <label htmlFor="maxElemSize">Max size{len}</label>
+                <NumberField
+                  id="maxElemSize"
+                  emptyValue={0}
+                  value={maxElemSize.state}
+                  onChange={(value) => maxElemSize.set(value ?? 0)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="minElemSize">Min size{len}</label>
+                <NumberField
+                  id="minElemSize"
+                  emptyValue={0}
+                  value={minElemSize.state}
+                  onChange={(value) => minElemSize.set(value ?? 0)}
+                />
+              </div>
+            </div>
+            <div className="field">
+              <label htmlFor="divisionsByRegion">Divisions per region</label>
+              <NumberField
+                id="divisionsByRegion"
+                emptyValue={1}
+                step="1"
+                min={1}
+                value={divisionsByRegion.state}
+                onChange={(value) => divisionsByRegion.set(value || 1)}
+              />
+            </div>
+            <button
+              type="button"
+              className={meshStale || !hasMesh ? 'btn btn-primary btn-block' : 'btn btn-block'}
+              onClick={() => generateMesh()}
+              disabled={!canGenerate}
+              title="Generate the mesh (G)"
+            >
+              {hasMesh ? 'Regenerate mesh' : 'Generate mesh'}
+            </button>
+            <div className="muted mono" style={{ fontSize: 'var(--text-sm)' }}>
+              {meshStale ? 'Out of date · ' : ''}
+              {meshStats}
+            </div>
+          </Section>
+        </aside>
+
+        <section className="mg-view" aria-label="Unit cell view">
+          <Viewport
+            ref={viewportApi}
+            cellW={unitCellWidth.state}
+            cellH={unitCellHeight.state}
+            regions={regions.state}
+            materialById={materialById}
+            nodes={nodes.state}
+            faces={faces.state}
+            elements={elements.state}
+            elementsFaces={elementsFaces.state}
+            correctedFacesIds={correctedFacesIds.state}
+            supportedFaces={supportedFaces.state}
+            stuffToShow={stuffToShow}
+            selectedRegionId={selectedRegionId}
+            onSelectRegion={setSelectedRegionId}
+            onCommitRegion={updateRegion}
+            onToggleFace={toggleFace}
+            tool={tool}
+            setTool={setTool}
+            meshStale={meshStale}
+            onRegenerate={() => generateMesh()}
+            units={units}
+            empty={
+              <>
+                <strong>No unit cell yet</strong>
+                <span>
+                  Start from a template, open a .json model or .fvt mesh, or set the cell width and
+                  height.
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => focusSection('template')}
+                >
+                  Start from a template…
+                </button>
+              </>
+            }
+          />
+
+          <div className="mg-actionbar">
+            <div className="mg-inline">
+              <button
+                type="button"
+                className="icon-btn icon-btn-dark"
+                aria-label="Undo"
+                title="Undo (Ctrl+Z)"
+                disabled={!history.undo}
+                onClick={history.undoAction}
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M6 3L2 7l4 4" stroke="currentColor" strokeWidth="1.6" fill="none" />
+                  <path
+                    d="M2.5 7H10a4 4 0 0 1 0 8H7"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    fill="none"
+                  />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="icon-btn icon-btn-dark"
+                aria-label="Redo"
+                title="Redo (Ctrl+Shift+Z)"
+                disabled={!history.redo}
+                onClick={history.redoAction}
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M10 3l4 4-4 4" stroke="currentColor" strokeWidth="1.6" fill="none" />
+                  <path
+                    d="M13.5 7H6a4 4 0 0 0 0 8h3"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    fill="none"
+                  />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="icon-btn icon-btn-dark"
+                aria-label="Keyboard shortcuts"
+                title="Keyboard shortcuts (?)"
+                onClick={() => setShowShortcuts(true)}
+              >
+                <span aria-hidden="true" style={{ fontWeight: 700 }}>
+                  ?
+                </span>
+              </button>
+              {autosave.note && <span className="mg-toolbar-label">{autosave.note}</span>}
+            </div>
+            <span style={{ flex: 1 }} />
+            {validation.blockers.length > 0 && (unitCellWidth.state || hasMesh) && (
+              <span role="status" className="mg-blocker">
+                {validation.blockers[0]}
+              </span>
+            )}
             <button
               type="button"
               className="btn btn-dark"
-              disabled={!hasMesh}
-              title="Type a face id (turn on Faces to see them) to add or remove its support"
-              onClick={() => {
-                const faceIndex = Number(faceSupportRef.current?.value) - 1;
-                if (faceIndex < 0 || faceIndex >= faces.state.length) return;
-                const newSupportedFaces = [...supportedFaces.state];
-                if (newSupportedFaces.includes(faceIndex)) {
-                  newSupportedFaces.splice(newSupportedFaces.indexOf(faceIndex), 1);
-                } else {
-                  newSupportedFaces.push(faceIndex);
-                }
-                supportedFaces.set(newSupportedFaces);
-              }}
+              disabled={!unitCellWidth.state || !unitCellHeight.state}
+              title="Save the whole model (.json) to open it again later (Ctrl+S)"
+              onClick={() => generateJsonFile()}
             >
-              Toggle
+              Save model (.json)
+            </button>
+            <button
+              type="button"
+              className="btn btn-dark"
+              disabled={validation.blockers.length > 0}
+              title={blockersText || 'Download the mesh as a .fvt file (FVDAM input)'}
+              onClick={() => generateFvtFile()}
+            >
+              Export .fvt
+            </button>
+            <button
+              ref={sendRef}
+              type="button"
+              className="btn btn-primary"
+              disabled={validation.blockers.length > 0}
+              title={blockersText || 'Send this mesh to the FVDAM solver'}
+              onClick={() => sendToFvdam()}
+            >
+              Send to FVDAM ▸
             </button>
           </div>
-          <span style={{ flex: 1 }} />
-          {validation.blockers.length > 0 && (unitCellWidth.state || hasMesh) && (
-            <span role="status" className="mg-blocker">
-              {validation.blockers[0]}
-            </span>
-          )}
-          <button
-            type="button"
-            className="btn btn-dark"
-            disabled={!unitCellWidth.state || !unitCellHeight.state}
-            title="Save the whole model (.json) to open it again later"
-            onClick={() => generateJsonFile()}
+          <ConsolePanel messages={messages} onClear={clearMessages} />
+        </section>
+      </div>
+
+      {showShortcuts && (
+        <div
+          className="mg-dialog-backdrop"
+          onClick={(event) => event.target === event.currentTarget && setShowShortcuts(false)}
+        >
+          <div
+            className="mg-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="shortcuts-title"
           >
-            Save model (.json)
-          </button>
-          <button
-            type="button"
-            className="btn btn-dark"
-            disabled={validation.blockers.length > 0}
-            title={blockersText || 'Download the mesh as a .fvt file (FVDAM input)'}
-            onClick={() => generateFvtFile()}
-          >
-            Export .fvt
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={validation.blockers.length > 0}
-            title={blockersText || 'Send this mesh to the FVDAM solver'}
-            onClick={() => sendToFvdam()}
-          >
-            Send to FVDAM ▸
-          </button>
+            <div className="mg-editor-head">
+              <h3 id="shortcuts-title" className="panel-title">
+                Keyboard shortcuts
+              </h3>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Close"
+                autoFocus
+                onClick={() => setShowShortcuts(false)}
+              >
+                <Icon icon="close" color="currentColor" size="14px" />
+              </button>
+            </div>
+            <table className="data-table">
+              <tbody>
+                {SHORTCUTS.map(([keys, action]) => (
+                  <tr key={keys}>
+                    <td className="mono">{keys}</td>
+                    <td>{action}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="muted mg-hint">
+              Shortcuts do not fire while typing in a field. The model is autosaved in this browser
+              as you edit.
+            </p>
+          </div>
         </div>
-      </section>
+      )}
     </div>
   );
 }

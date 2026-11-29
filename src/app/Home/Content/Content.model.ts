@@ -21,6 +21,7 @@ export interface IContentControllerProps {
   handleExecuteFvdam: (core: FvdamCore) => void;
   elapsedTime: IState<number>;
   pythonStatus: PythonRuntimeStatus;
+  inputStale: boolean;
 }
 export interface IContentViewProps {
   nodes: IState<Node[]>;
@@ -33,4 +34,5 @@ export interface IContentViewProps {
   elapsedTime: IState<number>;
   meshData: any;
   pythonStatus: PythonRuntimeStatus;
+  inputStale: boolean;
 }

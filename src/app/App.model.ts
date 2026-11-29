@@ -1,4 +1,5 @@
 import { UnitSystem } from '/src/commons/units';
+import { ConsoleMessage } from './App.context';
 export interface AppViewProps {
   theme: Theme | undefined;
   token: string | undefined;
@@ -26,7 +27,11 @@ export interface AppContext {
   cancelLoading: (() => void) | undefined;
   setCancelLoading: (cancel: (() => void) | undefined) => void;
   units: UnitSystem;
-  setUnits: (units: UnitSystem) => void;
+  unitIds: { length: string; stress: string };
+  setUnitIds: (ids: { length: string; stress: string }) => void;
+  messages: ConsoleMessage[];
+  log: (level: ConsoleMessage['level'], text: string) => void;
+  clearMessages: () => void;
 }
 
 export interface PortalVars {

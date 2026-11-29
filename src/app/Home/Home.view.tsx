@@ -4,7 +4,7 @@
 import { useAppContext } from '../App.context';
 import { AppContext } from '../App.model';
 import { useState } from 'react';
-import { UNIT_SYSTEMS } from '/src/commons/units';
+import { LENGTH_UNITS, STRESS_UNITS } from '/src/commons/units';
 import { IState } from '/src/index.model';
 import {
   Node,
@@ -48,8 +48,26 @@ function HomeView({
   elapsedTime,
   pythonStatus
 }: HomeViewProps) {
-  const { fvdamFile, setFvdamFile, units, setUnits, setError }: AppContext = useAppContext();
+  const {
+    fvdamFile,
+    setFvdamFile,
+    unitIds,
+    setUnitIds,
+    setError,
+    log,
+    loadingMessages
+  }: AppContext = useAppContext();
   const [dragging, setDragging] = useState(false);
+  // o modelo mudou depois de enviado: a seção da FVDAM mostra a entrada antiga
+  const [solveStale, setSolveStale] = useState(false);
+  const solve = {
+    loaded: page.state === 'fvdam' && nodes.state.length > 0,
+    hasResults: !!results.state,
+    running: loadingMessages.some(
+      (message) =>
+        message.startsWith('Executing FVDAM') || message.startsWith('Finishing the Python')
+    )
+  };
 
   // escolher (ou soltar) um arquivo já abre o modelo; antes era escolher e depois clicar em Load
   function openFile(file: File | undefined) {
@@ -60,6 +78,7 @@ function HomeView({
       return;
     }
     setFvdamFile(file);
+    log('info', `Opened ${file.name}`);
     handleFileRead(file);
   }
 
@@ -117,30 +136,55 @@ function HomeView({
           </span>
         )}
         <span style={{ flex: 1 }} />
-        <label className="home-units">
+        <div
+          className="home-units"
+          role="group"
+          aria-label="Display units"
+          title="Labels only. FVDAM is unit-free: C* comes out in the same stress unit as the material moduli, and lengths only label the geometry."
+        >
           <span>Units</span>
-          <select
-            value={units.id}
-            onChange={(event) => {
-              const system = UNIT_SYSTEMS.find((option) => option.id === event.target.value);
-              if (system) setUnits(system);
-            }}
-            title="Labels only. FVDAM is unit-free: inputs just need to be consistent."
-          >
-            {UNIT_SYSTEMS.map((system) => (
-              <option key={system.id} value={system.id}>
-                {system.label}
-              </option>
-            ))}
-          </select>
-        </label>
+          <label>
+            <span className="sr-only">Length unit</span>
+            <span aria-hidden="true">length</span>
+            <select
+              value={unitIds.length}
+              onChange={(event) => setUnitIds({ ...unitIds, length: event.target.value })}
+            >
+              {LENGTH_UNITS.map((unit) => (
+                <option key={unit.id} value={unit.id}>
+                  {unit.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span className="sr-only">Stress unit</span>
+            <span aria-hidden="true">stress</span>
+            <select
+              value={unitIds.stress}
+              onChange={(event) => setUnitIds({ ...unitIds, stress: event.target.value })}
+            >
+              {STRESS_UNITS.map((unit) => (
+                <option key={unit.id} value={unit.id}>
+                  {unit.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
       </header>
       {dragging && (
         <div className="home-drop" aria-hidden="true">
           Drop a .json model or .fvt mesh to open it
         </div>
       )}
-      <MeshGenerator page={page} handleFileRead={handleFileRead} parseFile={parseFile} />
+      <MeshGenerator
+        page={page}
+        handleFileRead={handleFileRead}
+        parseFile={parseFile}
+        solve={solve}
+        onSolveStale={setSolveStale}
+      />
       {page.state === 'fvdam' && (
         <FvdamContent
           materials={materials}
@@ -152,6 +196,7 @@ function HomeView({
           elapsedTime={elapsedTime}
           handleExecuteFvdam={handleExecuteFvdam}
           pythonStatus={pythonStatus}
+          inputStale={solveStale}
         />
       )}
     </div>

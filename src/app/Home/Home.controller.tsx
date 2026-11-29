@@ -23,7 +23,7 @@ import { executarFvdamPython, prepararFvdamPython } from './python/fvdamPython';
 import { executarFvdamTs, cancelarFvdamTs, ExecucaoCancelada } from './typescript/fvdamTs';
 
 function HomeController() {
-  const { setError, setLoading, setCancelLoading, fvdamFile, setMeshData }: AppContext =
+  const { setError, setLoading, setCancelLoading, fvdamFile, setMeshData, log }: AppContext =
     useAppContext();
   const [nodes, setNodes] = useState<Node[]>([]);
   const [nodesInfo, setNodesInfo] = useState<NodesInfo>({
@@ -179,6 +179,7 @@ function HomeController() {
             : '')
       });
       setElapsedTime(res.tempo_total_ms);
+      log('ok', `FVDAM (Python) finished in ${(res.tempo_total_ms / 1000).toFixed(2)} s.`);
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
       if (String(error).includes('Could not load Python')) setPythonStatus('error');
@@ -204,9 +205,12 @@ function HomeController() {
       const res = await executarFvdamTs(inputText);
       handleEffectiveStiffness(math.matrix(res.C));
       setElapsedTime(res.tempo_ms);
+      log('ok', `FVDAM (TypeScript) finished in ${(res.tempo_ms / 1000).toFixed(2)} s.`);
     } catch (error) {
       if (!(error instanceof ExecucaoCancelada)) {
         setError(error instanceof Error ? error.message : String(error));
+      } else {
+        log('warn', 'FVDAM run cancelled.');
       }
     } finally {
       setCancelLoading(undefined);

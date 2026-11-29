@@ -120,7 +120,8 @@ function ContentView({
   handleExecuteFvdam,
   elapsedTime,
   meshData,
-  pythonStatus
+  pythonStatus,
+  inputStale
 }: IContentViewProps) {
   const { units }: AppContext = useAppContext();
   const len = unitSuffix(units.length);
@@ -202,8 +203,15 @@ function ContentView({
     : [];
 
   return (
-    <div ref={sectionRef} className="fv" aria-label="FVDAM homogenization">
+    <div ref={sectionRef} id="fvdam-section" className="fv" aria-label="FVDAM homogenization">
       <h2 className="fv-heading">Homogenization</h2>
+      {inputStale && (
+        <div role="status" className="notice notice-warn fv-stale">
+          The model changed after it was sent. This section still shows the mesh that was sent
+          {res ? ' and its results' : ''}: use <strong>Send to FVDAM</strong> again to solve the
+          current model.
+        </div>
+      )}
       <div className="fv-grid">
         <section className="panel" aria-labelledby="fv-cell-title">
           <h3 className="panel-title" id="fv-cell-title">
@@ -308,7 +316,7 @@ function ContentView({
       </div>
 
       {res && C && (
-        <div ref={resultsRef} className="fv-grid fv-results">
+        <div ref={resultsRef} id="fvdam-results" className="fv-grid fv-results">
           <section className="panel fv-wide" aria-labelledby="fv-c-title">
             <h3 className="panel-title" id="fv-c-title">
               Effective stiffness C*

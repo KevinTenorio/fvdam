@@ -4,16 +4,40 @@ import {
   IMeshGeneratorControllerProps,
   IMeshRegion,
   IStuffToShow,
-  IMeshMaterial
+  IMeshMaterial,
+  IModelSnapshot,
+  IAutosave
 } from './MeshGenerator.model';
 import MeshGeneratorView from './MeshGenerator.view';
 import { useAppContext } from '../../App.context';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { gerarMalha, cancelarGeracaoMalha, GeracaoCancelada } from './meshGeneratorClient';
 import { AppContext } from '../../App.model';
-import generateUuid from '/src/commons/generateUuid';
+import { circleRegions, TemplateModel } from './templates';
+import { typing } from './typing';
 
-function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControllerProps) {
+const AUTOSAVE_KEY = 'fvdam.autosave';
+const HISTORY_LIMIT = 100;
+// digitação em sequência mais rápida que isto vira um passo só de desfazer (ex.: digitar um número)
+const COALESCE_MS = 600;
+
+function readAutosave(): IAutosave | null {
+  try {
+    const raw = window.localStorage.getItem(AUTOSAVE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed?.version === 1 && parsed.data ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function MeshGeneratorController({
+  page,
+  handleFileRead,
+  solve,
+  onSolveStale
+}: IMeshGeneratorControllerProps) {
   const [unitCellWidth, setUnitCellWidth] = useState<number | null>(null);
   const [unitCellHeight, setUnitCellHeight] = useState<number | null>(null);
   const [materials, setMaterials] = useState<IMeshMaterial[]>([]);
@@ -40,11 +64,12 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
     vertical: true
   });
   const [correctedFacesIds, setCorrectedFacesIds] = useState<number[]>([]);
-  const { meshData, setMeshData, setError, setLoading, setCancelLoading }: AppContext =
+  const { meshData, setMeshData, setError, setLoading, setCancelLoading, log }: AppContext =
     useAppContext();
   const [maxElemSize, setMaxElemSize] = useState<number>(1);
   const [minElemSize, setMinElemSize] = useState<number>(0);
-  const [extraZoom, setExtraZoom] = useState<number>(1);
+  // muda a cada malha nova (gerada, aberta ou restaurada): parte da assinatura do que foi enviado à FVDAM
+  const [meshVersion, setMeshVersion] = useState(0);
   const [circle, setCircle] = useState<{
     radius: number;
     edges: number;
@@ -91,8 +116,14 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
     if (meshSignature === LOADED) setMeshSignature(currentSignature);
   });
 
+  // .json gerado pelo próprio editor (Send to FVDAM, Save model): o estado já é esse
+  const ownMeshData = useRef<any>(null);
   useEffect(() => {
+    if (meshData && meshData === ownMeshData.current) return;
+    resetHistory();
+    setMeshVersion((v) => v + 1);
     if (meshData) {
+      setPendingRestore(null);
       setMeshSignature(meshData.elements?.length > 0 ? LOADED : null);
       setNodes(meshData.nodes);
       setFaces(meshData.faces);
@@ -145,162 +176,10 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
 
   function generateCircle() {
     if (unitCellWidth === null || unitCellHeight === null) return null;
-    if (circle.type === 'radial') {
-      const regionsList = [];
-      const measuresList = [];
-      let y = unitCellHeight / 2 - circle.radius;
-      const angle = Math.PI / 2 / circle.edges;
-      for (let i = 0; i <= 2 * circle.edges; i++) {
-        const x = Math.sqrt(Math.pow(circle.radius, 2) - Math.pow(y - unitCellHeight / 2, 2)) || 0;
-        measuresList.push({ x: x, y: unitCellHeight - y });
-        y = unitCellHeight / 2 - circle.radius * Math.sin(Math.PI / 2 - angle * (i + 1));
-      }
-      measuresList.reverse();
-      let area = 0;
-      for (let i = 0; i < measuresList.length - 1; i++) {
-        const measure = measuresList[i];
-        const nextMeasure = measuresList[i + 1];
-        area = area + (measure.x + nextMeasure.x) * (nextMeasure.y - measure.y);
-      }
-      if (
-        Math.abs((area / (unitCellHeight * unitCellWidth) - circle.fraction) / circle.fraction) >
-        0.05
-      ) {
-        setError(
-          `The mesh to be generated has an area too different from the fraction provided (${Math.abs(
-            (100 * (area / (unitCellHeight * unitCellWidth) - circle.fraction)) / circle.fraction
-          ).toFixed(1)}% difference). Try increasing the number of edges in the circle.`
-        );
-      }
-      const region0 = {
-        id: generateUuid(),
-        label: `Row 0 Rectangle 0`,
-        materialId: circle.rectangleMaterialId,
-        x: 0,
-        y: 0,
-        height: unitCellHeight / 2 - circle.radius,
-        width: unitCellWidth,
-        collapsed: true,
-        showMaterialsDropdown: false
-      };
-      regionsList.push(region0);
-      for (let i = 0; i < measuresList.length - 1; i++) {
-        const measure = measuresList[i];
-        const nextMeasure = measuresList[i + 1];
-        const width = (nextMeasure.x + measure.x) / 2;
-        const height = nextMeasure.y - measure.y;
-        if (width < unitCellWidth / 2) {
-          const region1 = {
-            id: generateUuid(),
-            label: `Row ${i + 1} Rectangle 1`,
-            materialId: circle.rectangleMaterialId,
-            x: 0,
-            y: measure.y,
-            height: height,
-            width: 0.5 * unitCellWidth - width,
-            collapsed: true,
-            showMaterialsDropdown: false
-          };
-          regionsList.push(region1);
-          const region4 = {
-            id: generateUuid(),
-            label: `Row ${i + 1} Rectangle 1`,
-            materialId: circle.rectangleMaterialId,
-            x: 0.5 * unitCellWidth + width,
-            y: measure.y,
-            height: height,
-            width: 0.5 * unitCellWidth - width,
-            collapsed: true,
-            showMaterialsDropdown: false
-          };
-          regionsList.push(region4);
-        }
-        if (width > 0) {
-          const region2 = {
-            id: generateUuid(),
-            label: `Row ${i + 1} Circle 1`,
-            materialId: circle.circleMaterialId,
-            x: 0.5 * unitCellWidth - width,
-            y: measure.y,
-            height: height,
-            width: width,
-            collapsed: true,
-            showMaterialsDropdown: false
-          };
-          regionsList.push(region2);
-          const region3 = {
-            id: generateUuid(),
-            label: `Row ${i + 1} Circle 2`,
-            materialId: circle.circleMaterialId,
-            x: 0.5 * unitCellWidth,
-            y: measure.y,
-            height: height,
-            width: width,
-            collapsed: true,
-            showMaterialsDropdown: false
-          };
-          regionsList.push(region3);
-        }
-      }
-      const regionN = {
-        id: generateUuid(),
-        label: `Row N Rectangle 0`,
-        materialId: circle.rectangleMaterialId,
-        x: 0,
-        y: unitCellHeight / 2 + circle.radius,
-        height: unitCellHeight / 2 - circle.radius,
-        width: unitCellWidth,
-        collapsed: true,
-        showMaterialsDropdown: false
-      };
-      regionsList.push(regionN);
-      setRegions(regionsList);
-    } else if (circle.type === 'grid') {
-      const regionsList = [];
-      const regionWidth = unitCellWidth / circle.circleDivisions;
-      const regionHeight = unitCellHeight / circle.circleDivisions;
-      const numberOfRegions = Math.pow(circle.circleDivisions, 2);
-      const circleCenter = [unitCellWidth / 2, unitCellHeight / 2];
-      let circleArea = 0;
-      for (let i = 0; i < numberOfRegions; i++) {
-        const regionX = (i % circle.circleDivisions) * regionWidth;
-        const regionY = Math.floor(i / circle.circleDivisions) * regionHeight;
-        const regionCenter = [regionX + regionWidth / 2, regionY + regionHeight / 2];
-        const distance = Math.sqrt(
-          Math.pow(regionCenter[0] - circleCenter[0], 2) +
-            Math.pow(regionCenter[1] - circleCenter[1], 2)
-        );
-        const region = {
-          id: generateUuid(),
-          label: `Region ${i}`,
-          materialId:
-            distance <= circle.radius ? circle.circleMaterialId : circle.rectangleMaterialId,
-          x: regionX,
-          y: regionY,
-          height: regionHeight,
-          width: regionWidth,
-          collapsed: true,
-          showMaterialsDropdown: false
-        };
-        regionsList.push(region);
-        if (distance <= circle.radius) {
-          circleArea = circleArea + regionHeight * regionWidth;
-        }
-      }
-      if (
-        Math.abs(
-          (circleArea / (unitCellHeight * unitCellWidth) - circle.fraction) / circle.fraction
-        ) > 0.05
-      ) {
-        setError(
-          `The mesh to be generated has an area too different from the fraction provided (${Math.abs(
-            (100 * (circleArea / (unitCellHeight * unitCellWidth) - circle.fraction)) /
-              circle.fraction
-          ).toFixed(1)}% difference). Try increasing the number of divisions.`
-        );
-      }
-      setRegions(regionsList);
-    }
+    const { regions: regionsList, error } = circleRegions(unitCellWidth, unitCellHeight, circle);
+    if (error) setError(error);
+    setRegions(regionsList);
+    log('info', `Circular inclusion: ${regionsList.length} regions (${circle.type}).`);
   }
 
   // Geração da malha num Web Worker (meshAlgorithm.ts): a interface não trava e dá para cancelar.
@@ -321,8 +200,17 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
     setLoading(GENERATING);
     setCancelLoading(() => () => cancelarGeracaoMalha());
     try {
-      const { mesh } = await gerarMalha(input);
+      const { mesh, tempo_ms } = await gerarMalha(input);
       if (!mesh) return null;
+      setMeshVersion((v) => v + 1);
+      log(
+        'ok',
+        `Mesh generated: ${mesh.elements.length} subvolumes, ${mesh.nodes.length} nodes, ${
+          mesh.supportedFaces.length
+        } restrained faces (${
+          tempo_ms < 1000 ? `${Math.round(tempo_ms)} ms` : `${(tempo_ms / 1000).toFixed(2)} s`
+        }).`
+      );
       setRegions(mesh.regions);
       // a geração divide as regiões nas linhas da malha: a assinatura vale para as regiões divididas
       setMeshSignature(signatureOf(mesh.regions));
@@ -336,12 +224,40 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
     } catch (error) {
       if (!(error instanceof GeracaoCancelada)) {
         setError(error instanceof Error ? error.message : String(error));
+      } else {
+        log('warn', 'Mesh generation cancelled; the previous mesh was kept.');
       }
     } finally {
       setCancelLoading(undefined);
       setLoading(GENERATING, false);
     }
     return null;
+  }
+
+  // ---------- modelos de célula ----------
+  function applyTemplate(model: TemplateModel, label: string) {
+    setUnitCellWidth(model.unitCellWidth);
+    setUnitCellHeight(model.unitCellHeight);
+    setMaterials(model.materials);
+    setRegions(model.regions);
+    setSupportType(model.supportType);
+    setPeriodicity(model.periodicity);
+    setDivisionsByRegion(model.divisionsByRegion);
+    setMaxElemSize(Math.max(model.unitCellWidth, model.unitCellHeight) / model.divisionsByRegion);
+    setMinElemSize(0);
+    setNodes([]);
+    setFaces([]);
+    setElements([]);
+    setSupportedFaces([]);
+    setElementsFaces([]);
+    setCorrectedFacesIds([]);
+    setMeshSignature(null);
+    setMeshVersion((v) => v + 1);
+    page.set('mesh');
+    log(
+      'info',
+      `New cell from template "${label}": ${model.regions.length} regions, ${model.materials.length} materials.`
+    );
   }
 
   const meshStale =
@@ -411,6 +327,225 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
     return { materialErrors, regionErrors, blockers };
   }, [materials, regions, elements, nodes, supportedFaces, meshStale]);
 
+  // ---------- o que foi enviado à FVDAM ----------
+  // assinatura de tudo o que entra no .fvt; se mudar depois do envio, a entrada da FVDAM fica desatualizada
+  const inputSignature = JSON.stringify([
+    currentSignature,
+    meshVersion,
+    materials.map((m) => [m.id, m.label, m.young, m.poisson]),
+    supportedFaces
+  ]);
+  const [sentSignature, setSentSignature] = useState<string | null>(null);
+  const solveStale = solve.loaded && sentSignature !== null && sentSignature !== inputSignature;
+  useEffect(() => onSolveStale(solveStale), [solveStale]);
+  // .fvt aberto direto: não veio deste editor
+  useEffect(() => {
+    if (!solve.loaded) setSentSignature(null);
+  }, [solve.loaded]);
+
+  // avisa no console quando a malha fica desatualizada (uma vez por mudança)
+  useEffect(() => {
+    if (meshStale) log('warn', 'The inputs changed after the last mesh: the mesh is out of date.');
+  }, [meshStale]);
+
+  // ---------- desfazer / refazer ----------
+  const snapshot: IModelSnapshot = useMemo(
+    () => ({
+      unitCellWidth,
+      unitCellHeight,
+      materials,
+      regions,
+      nodes,
+      faces,
+      elements,
+      supportedFaces,
+      elementsFaces,
+      correctedFacesIds,
+      divisionsByRegion,
+      supportType,
+      periodicity,
+      maxElemSize,
+      minElemSize,
+      meshSignature,
+      meshVersion
+    }),
+    [
+      unitCellWidth,
+      unitCellHeight,
+      materials,
+      regions,
+      nodes,
+      faces,
+      elements,
+      supportedFaces,
+      elementsFaces,
+      correctedFacesIds,
+      divisionsByRegion,
+      supportType,
+      periodicity,
+      maxElemSize,
+      minElemSize,
+      meshSignature,
+      meshVersion
+    ]
+  );
+  const history = useRef({
+    past: [] as IModelSnapshot[],
+    future: [] as IModelSnapshot[],
+    present: snapshot,
+    lastChange: 0,
+    resetUntil: 0,
+    applyUntil: 0,
+    lastWasTyping: false
+  });
+  const [canUndoRedo, setCanUndoRedo] = useState({ undo: false, redo: false });
+  const refreshUndoRedo = () => {
+    const h = history.current;
+    const next = { undo: h.past.length > 0, redo: h.future.length > 0 };
+    setCanUndoRedo((prev) => (prev.undo === next.undo && prev.redo === next.redo ? prev : next));
+  };
+  function resetHistory() {
+    const h = history.current;
+    h.past = [];
+    h.future = [];
+    // ajustes automáticos logo depois de abrir (assinatura, tamanho máximo) não viram passo
+    h.resetUntil = Date.now() + 300;
+    refreshUndoRedo();
+  }
+  const sameSnapshot = (a: IModelSnapshot, b: IModelSnapshot) =>
+    (Object.keys(a) as (keyof IModelSnapshot)[]).every((key) => a[key] === b[key]);
+  useEffect(() => {
+    const h = history.current;
+    if (sameSnapshot(h.present, snapshot)) return;
+    const now = Date.now();
+    if (now < h.resetUntil || now < h.applyUntil || h.present.meshSignature === LOADED) {
+      h.present = snapshot;
+      return;
+    }
+    // digitação seguida (a anterior também foi digitação, há pouco) vira um passo só
+    const isTyping = now - typing.last < 50;
+    const merge = isTyping && h.lastWasTyping && now - h.lastChange < COALESCE_MS;
+    if (!merge) {
+      h.past.push(h.present);
+      if (h.past.length > HISTORY_LIMIT) h.past.shift();
+    }
+    h.lastWasTyping = isTyping;
+    h.future = [];
+    h.present = snapshot;
+    h.lastChange = now;
+    refreshUndoRedo();
+  }, [snapshot]);
+
+  function applySnapshot(s: IModelSnapshot) {
+    setUnitCellWidth(s.unitCellWidth);
+    setUnitCellHeight(s.unitCellHeight);
+    setMaterials(s.materials);
+    setRegions(s.regions);
+    setNodes(s.nodes);
+    setFaces(s.faces);
+    setElements(s.elements);
+    setSupportedFaces(s.supportedFaces);
+    setElementsFaces(s.elementsFaces);
+    setCorrectedFacesIds(s.correctedFacesIds);
+    setDivisionsByRegion(s.divisionsByRegion);
+    setSupportType(s.supportType);
+    setPeriodicity(s.periodicity);
+    setMaxElemSize(s.maxElemSize);
+    setMinElemSize(s.minElemSize);
+    setMeshSignature(s.meshSignature);
+    setMeshVersion(s.meshVersion);
+  }
+  const undo = useCallback(() => {
+    const h = history.current;
+    const previous = h.past.pop();
+    if (!previous) return;
+    h.future.push(h.present);
+    h.present = previous;
+    h.lastChange = 0;
+    h.applyUntil = Date.now() + 100;
+    applySnapshot(previous);
+    refreshUndoRedo();
+  }, []);
+  const redo = useCallback(() => {
+    const h = history.current;
+    const next = h.future.pop();
+    if (!next) return;
+    h.past.push(h.present);
+    h.present = next;
+    h.lastChange = 0;
+    h.applyUntil = Date.now() + 100;
+    applySnapshot(next);
+    refreshUndoRedo();
+  }, []);
+
+  // ---------- salvamento automático no navegador ----------
+  const [pendingRestore, setPendingRestore] = useState<IAutosave | null>(readAutosave);
+  const [autosaveNote, setAutosaveNote] = useState<string | null>(null);
+  useEffect(() => {
+    const hasModel =
+      (unitCellWidth !== null && unitCellWidth > 0) || materials.length > 0 || regions.length > 0;
+    if (!hasModel) return;
+    const timer = window.setTimeout(() => {
+      // meshVersion fica fora: vale só nesta sessão
+      const data: Partial<IModelSnapshot> = { ...snapshot };
+      delete data.meshVersion;
+      const save = (payload: any, meshOmitted: boolean) =>
+        window.localStorage.setItem(
+          AUTOSAVE_KEY,
+          JSON.stringify({ version: 1, savedAt: Date.now(), meshOmitted, data: payload })
+        );
+      try {
+        save(data, false);
+        setAutosaveNote(null);
+      } catch {
+        // malha grande demais para o localStorage (~5 MB): guarda só as entradas
+        try {
+          save(
+            {
+              ...data,
+              nodes: [],
+              faces: [],
+              elements: [],
+              supportedFaces: [],
+              elementsFaces: [],
+              correctedFacesIds: [],
+              meshSignature: null
+            },
+            true
+          );
+          setAutosaveNote(
+            'Autosave keeps the inputs only (the mesh is too large for the browser).'
+          );
+        } catch {
+          setAutosaveNote('Autosave is unavailable in this browser.');
+        }
+      }
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [snapshot]);
+
+  function restoreAutosave() {
+    if (!pendingRestore) return;
+    const d = pendingRestore.data;
+    resetHistory();
+    applySnapshot({ ...d, meshVersion: meshVersion + 1 });
+    setPendingRestore(null);
+    page.set('mesh');
+    log(
+      'info',
+      `Restored the model autosaved at ${new Date(pendingRestore.savedAt).toLocaleString()}` +
+        (pendingRestore.meshOmitted ? ' (inputs only: generate the mesh again).' : '.')
+    );
+  }
+  function discardAutosave() {
+    setPendingRestore(null);
+    try {
+      window.localStorage.removeItem(AUTOSAVE_KEY);
+    } catch {
+      // nada a fazer
+    }
+  }
+
   function sendToFvdam() {
     if (validation.blockers.length > 0) {
       setError(validation.blockers.join(' '));
@@ -419,6 +554,8 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
     page.set('mesh');
     generateJsonFile(false);
     generateFvtFile(false);
+    setSentSignature(inputSignature);
+    log('info', `Sent to FVDAM: ${elements.length} subvolumes, ${materials.length} materials.`);
   }
 
   function generateFvtFile(isDownload = true) {
@@ -602,6 +739,7 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
       supportType: supportType,
       periodicity: periodicity
     };
+    ownMeshData.current = data;
     setMeshData(data);
 
     if (isDownload) {
@@ -686,10 +824,6 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
         state: minElemSize,
         set: setMinElemSize
       }}
-      extraZoom={{
-        state: extraZoom,
-        set: setExtraZoom
-      }}
       page={page}
       circle={{
         state: circle,
@@ -699,6 +833,15 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
       meshStale={meshStale}
       validation={validation}
       sendToFvdam={sendToFvdam}
+      applyTemplate={applyTemplate}
+      history={{ ...canUndoRedo, undoAction: undo, redoAction: redo }}
+      autosave={{
+        pending: pendingRestore,
+        note: autosaveNote,
+        restore: restoreAutosave,
+        discard: discardAutosave
+      }}
+      solve={{ ...solve, stale: solveStale, fromFile: solve.loaded && sentSignature === null }}
     />
   );
 }

@@ -1,5 +1,15 @@
-import { createContext, useContext, useState, useMemo } from 'react';
-import { loadUnitSystem, saveUnitSystem, UnitSystem } from '/src/commons/units';
+import { createContext, useContext, useState, useMemo, useCallback } from 'react';
+import { loadUnitIds, saveUnitIds, unitSystemOf } from '/src/commons/units';
+
+// Mensagem do console do workbench
+export interface ConsoleMessage {
+  id: number;
+  time: number;
+  level: 'info' | 'ok' | 'warn' | 'error';
+  text: string;
+}
+let nextMessageId = 1;
+const MAX_MESSAGES = 200;
 
 const AppContext = createContext<any>(null);
 
@@ -19,12 +29,21 @@ export function AppProvider({ children }: any) {
   const [meshData, setMeshData] = useState<any>();
   // ação opcional de cancelar a tarefa que está na tela de carga
   const [cancelLoading, setCancelLoading] = useState<(() => void) | undefined>();
-  // unidades de exibição (só rótulos)
-  const [units, setUnitsState] = useState<UnitSystem>(loadUnitSystem);
-  const setUnits = (system: UnitSystem) => {
-    saveUnitSystem(system);
-    setUnitsState(system);
+  // unidades de exibição (só rótulos), escolhidas por grandeza: comprimento e tensão
+  const [unitIds, setUnitIdsState] = useState(loadUnitIds);
+  const units = useMemo(() => unitSystemOf(unitIds), [unitIds]);
+  const setUnitIds = (ids: { length: string; stress: string }) => {
+    saveUnitIds(ids);
+    setUnitIdsState(ids);
   };
+  // console do workbench: o que aconteceu, em ordem (abrir, gerar malha, enviar, resolver, erros)
+  const [messages, setMessages] = useState<ConsoleMessage[]>([]);
+  const log = useCallback((level: ConsoleMessage['level'], text: string) => {
+    setMessages((prev) =>
+      [...prev, { id: nextMessageId++, time: Date.now(), level, text }].slice(-MAX_MESSAGES)
+    );
+  }, []);
+  const clearMessages = useCallback(() => setMessages([]), []);
 
   // Function to manage the global loading state. To start loading pass the message you want to display. To finish loading pass the same message and the false status.
   const setLoading = (message: string, status = true) => {
@@ -43,6 +62,7 @@ export function AppProvider({ children }: any) {
   const setError = (message: any, status = true) => {
     if (status) {
       setErrorMessages((prev: any[]) => [...prev, message]);
+      log('error', message instanceof Error ? message.message : String(message));
     } else {
       setErrorMessages((prev: any[]) => {
         const i = prev.findIndex((item) => item === message);
@@ -65,9 +85,13 @@ export function AppProvider({ children }: any) {
       cancelLoading,
       setCancelLoading,
       units,
-      setUnits
+      unitIds,
+      setUnitIds,
+      messages,
+      log,
+      clearMessages
     }),
-    [loadingMessages, errorMessages, fvdamFile, meshData, cancelLoading, units]
+    [loadingMessages, errorMessages, fvdamFile, meshData, cancelLoading, unitIds, units, messages]
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

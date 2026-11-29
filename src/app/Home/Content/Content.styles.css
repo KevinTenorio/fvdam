@@ -169,3 +169,7 @@
 .fv-matrix {
   width: 100%;
 }
+
+.fv-stale {
+  margin: 0;
+}
