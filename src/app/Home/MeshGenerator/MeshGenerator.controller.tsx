@@ -101,9 +101,11 @@ function MeshGeneratorController({
   // malha ajustada: vem das inclusões (não das regiões)
   const fittedSignature = (setup: IInclusionSetup) =>
     JSON.stringify(['fitted', unitCellWidth, unitCellHeight, setup]);
-  const currentSignature = elementMaterials
-    ? fittedSignature(inclusionSetup)
-    : signatureOf(regions);
+  // regiões desenhadas depois da malha ajustada: o modelo passa a ser o das regiões
+  const currentSignature =
+    elementMaterials && regions.length === 0
+      ? fittedSignature(inclusionSetup)
+      : signatureOf(regions);
   // modelo aberto de arquivo: a malha dele vale para as entradas carregadas
   useEffect(() => {
     if (meshSignature === LOADED) setMeshSignature(currentSignature);
@@ -277,9 +279,22 @@ function MeshGeneratorController({
   async function generateMesh() {
     if (unitCellWidth === null || unitCellHeight === null) return null;
     if (elementMaterials) {
-      // malha ajustada: regera a partir das inclusões
-      await generateFittedMesh();
-      return null;
+      // malha ajustada: regera a partir das inclusões, enquanto o modelo ainda for o das
+      // inclusões (método ajustado, alguma inclusão e nenhuma região nova). Se o usuário
+      // apagou as inclusões ou desenhou regiões depois, a malha volta a ser a das regiões.
+      const fittedModel =
+        inclusionSetup.method === 'fitted' &&
+        inclusionSetup.inclusions.length > 0 &&
+        regions.length === 0;
+      if (fittedModel) {
+        await generateFittedMesh();
+        return null;
+      }
+      setElementMaterials(null);
+      log(
+        'info',
+        'The model now uses regions: generating a region mesh (the fitted mesh is discarded).'
+      );
     }
     const input = {
       unitCellWidth,
