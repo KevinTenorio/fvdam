@@ -14,9 +14,9 @@ function ContentController({
   nodesInfo,
   results,
   handleExecuteFvdam,
-  getPieChartColors,
   elapsedTime,
-  pythonStatus
+  pythonStatus,
+  inputStale
 }: IContentControllerProps) {
   const { meshData }: AppContext = useAppContext();
   return (
@@ -28,10 +28,10 @@ function ContentController({
       nodesInfo={nodesInfo}
       results={results}
       handleExecuteFvdam={handleExecuteFvdam}
-      getPieChartColors={getPieChartColors}
       elapsedTime={elapsedTime}
       meshData={meshData}
       pythonStatus={pythonStatus}
+      inputStale={inputStale}
     />
   );
 }

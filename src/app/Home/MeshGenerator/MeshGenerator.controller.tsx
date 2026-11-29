@@ -4,15 +4,41 @@ import {
   IMeshGeneratorControllerProps,
   IMeshRegion,
   IStuffToShow,
-  IMeshMaterial
+  IMeshMaterial,
+  IModelSnapshot,
+  IAutosave
 } from './MeshGenerator.model';
 import MeshGeneratorView from './MeshGenerator.view';
 import { useAppContext } from '../../App.context';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { gerarMalha, cancelarGeracaoMalha, GeracaoCancelada } from './meshGeneratorClient';
 import { AppContext } from '../../App.model';
-import generateUuid from '/src/commons/generateUuid';
+import { TemplateModel } from './templates';
+import { buildInclusions, emptySetup, IInclusionSetup } from './inclusions';
+import { typing } from './typing';
 
-function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControllerProps) {
+const AUTOSAVE_KEY = 'fvdam.autosave';
+const HISTORY_LIMIT = 100;
+// digitação em sequência mais rápida que isto vira um passo só de desfazer (ex.: digitar um número)
+const COALESCE_MS = 600;
+
+function readAutosave(): IAutosave | null {
+  try {
+    const raw = window.localStorage.getItem(AUTOSAVE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed?.version === 1 && parsed.data ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function MeshGeneratorController({
+  page,
+  handleFileRead,
+  solve,
+  onSolveStale
+}: IMeshGeneratorControllerProps) {
   const [unitCellWidth, setUnitCellWidth] = useState<number | null>(null);
   const [unitCellHeight, setUnitCellHeight] = useState<number | null>(null);
   const [materials, setMaterials] = useState<IMeshMaterial[]>([]);
@@ -28,7 +54,7 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
     facesIds: false,
     borderFacesIds: false,
     regionsMaterials: false,
-    supports: false
+    supports: true
   });
   const [divisionsByRegion, setDivisionsByRegion] = useState<number>(2);
   const [supportType, setSupportType] = useState<string>('none');
@@ -39,33 +65,14 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
     vertical: true
   });
   const [correctedFacesIds, setCorrectedFacesIds] = useState<number[]>([]);
-  const { meshData, setMeshData, setError }: AppContext = useAppContext();
+  const { meshData, setMeshData, setError, setLoading, setCancelLoading, log }: AppContext =
+    useAppContext();
   const [maxElemSize, setMaxElemSize] = useState<number>(1);
   const [minElemSize, setMinElemSize] = useState<number>(0);
-  const [extraZoom, setExtraZoom] = useState<number>(1);
-  const [circle, setCircle] = useState<{
-    radius: number;
-    edges: number;
-    circleMaterialId: string;
-    rectangleMaterialId: string;
-    showCircleMaterials: boolean;
-    showRectangleMaterials: boolean;
-    showCircleInputs: boolean;
-    fraction: number;
-    type: 'grid' | 'radial';
-    circleDivisions: number;
-  }>({
-    radius: 0,
-    edges: 0,
-    circleMaterialId: '',
-    rectangleMaterialId: '',
-    showCircleMaterials: false,
-    showRectangleMaterials: false,
-    showCircleInputs: false,
-    fraction: 0,
-    type: 'grid',
-    circleDivisions: 0
-  });
+  // muda a cada malha nova (gerada, aberta ou restaurada): parte da assinatura do que foi enviado à FVDAM
+  const [meshVersion, setMeshVersion] = useState(0);
+  // inclusões circulares (definição editável; as regiões geradas ficam em `regions`)
+  const [inclusionSetup, setInclusionSetup] = useState<IInclusionSetup>(emptySetup);
 
   // Assinatura das entradas que definem a malha. Se mudar depois de gerar a malha,
   // a malha fica desatualizada e não pode ser enviada à FVDAM sem regerar.
@@ -89,8 +96,14 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
     if (meshSignature === LOADED) setMeshSignature(currentSignature);
   });
 
+  // .json gerado pelo próprio editor (Send to FVDAM, Save model): o estado já é esse
+  const ownMeshData = useRef<any>(null);
   useEffect(() => {
+    if (meshData && meshData === ownMeshData.current) return;
+    resetHistory();
+    setMeshVersion((v) => v + 1);
     if (meshData) {
+      setPendingRestore(null);
       setMeshSignature(meshData.elements?.length > 0 ? LOADED : null);
       setNodes(meshData.nodes);
       setFaces(meshData.faces);
@@ -105,6 +118,8 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
       setDivisionsByRegion(meshData.divisionsByRegion);
       setSupportType(meshData.supportType);
       setPeriodicity(meshData.periodicity);
+      // definição das inclusões (opcional; .json antigos não têm)
+      setInclusionSetup(meshData.inclusions ?? emptySetup());
     } else {
       setNodes([]);
       setFaces([]);
@@ -119,6 +134,7 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
       setDivisionsByRegion(2);
       setSupportType('none');
       setPeriodicity({ horizontal: true, vertical: true });
+      setInclusionSetup(emptySetup());
       setMeshSignature(null);
       page.set('mesh');
     }
@@ -141,536 +157,114 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
     }
   }, [unitCellHeight, unitCellWidth]);
 
-  function generateCircle() {
-    if (unitCellWidth === null || unitCellHeight === null) return null;
-    if (circle.type === 'radial') {
-      const regionsList = [];
-      const measuresList = [];
-      let y = unitCellHeight / 2 - circle.radius;
-      const angle = Math.PI / 2 / circle.edges;
-      for (let i = 0; i <= 2 * circle.edges; i++) {
-        const x = Math.sqrt(Math.pow(circle.radius, 2) - Math.pow(y - unitCellHeight / 2, 2)) || 0;
-        measuresList.push({ x: x, y: unitCellHeight - y });
-        y = unitCellHeight / 2 - circle.radius * Math.sin(Math.PI / 2 - angle * (i + 1));
-      }
-      measuresList.reverse();
-      let area = 0;
-      for (let i = 0; i < measuresList.length - 1; i++) {
-        const measure = measuresList[i];
-        const nextMeasure = measuresList[i + 1];
-        area = area + (measure.x + nextMeasure.x) * (nextMeasure.y - measure.y);
-      }
-      if (
-        Math.abs((area / (unitCellHeight * unitCellWidth) - circle.fraction) / circle.fraction) >
-        0.05
-      ) {
-        setError(
-          `The mesh to be generated has an area too different from the fraction provided (${Math.abs(
-            (100 * (area / (unitCellHeight * unitCellWidth) - circle.fraction)) / circle.fraction
-          ).toFixed(1)}% difference). Try increasing the number of edges in the circle.`
-        );
-      }
-      const region0 = {
-        id: generateUuid(),
-        label: `Row 0 Rectangle 0`,
-        materialId: circle.rectangleMaterialId,
-        x: 0,
-        y: 0,
-        height: unitCellHeight / 2 - circle.radius,
-        width: unitCellWidth,
-        collapsed: true,
-        showMaterialsDropdown: false
-      };
-      regionsList.push(region0);
-      for (let i = 0; i < measuresList.length - 1; i++) {
-        const measure = measuresList[i];
-        const nextMeasure = measuresList[i + 1];
-        const width = (nextMeasure.x + measure.x) / 2;
-        const height = nextMeasure.y - measure.y;
-        if (width < unitCellWidth / 2) {
-          const region1 = {
-            id: generateUuid(),
-            label: `Row ${i + 1} Rectangle 1`,
-            materialId: circle.rectangleMaterialId,
-            x: 0,
-            y: measure.y,
-            height: height,
-            width: 0.5 * unitCellWidth - width,
-            collapsed: true,
-            showMaterialsDropdown: false
-          };
-          regionsList.push(region1);
-          const region4 = {
-            id: generateUuid(),
-            label: `Row ${i + 1} Rectangle 1`,
-            materialId: circle.rectangleMaterialId,
-            x: 0.5 * unitCellWidth + width,
-            y: measure.y,
-            height: height,
-            width: 0.5 * unitCellWidth - width,
-            collapsed: true,
-            showMaterialsDropdown: false
-          };
-          regionsList.push(region4);
-        }
-        if (width > 0) {
-          const region2 = {
-            id: generateUuid(),
-            label: `Row ${i + 1} Circle 1`,
-            materialId: circle.circleMaterialId,
-            x: 0.5 * unitCellWidth - width,
-            y: measure.y,
-            height: height,
-            width: width,
-            collapsed: true,
-            showMaterialsDropdown: false
-          };
-          regionsList.push(region2);
-          const region3 = {
-            id: generateUuid(),
-            label: `Row ${i + 1} Circle 2`,
-            materialId: circle.circleMaterialId,
-            x: 0.5 * unitCellWidth,
-            y: measure.y,
-            height: height,
-            width: width,
-            collapsed: true,
-            showMaterialsDropdown: false
-          };
-          regionsList.push(region3);
-        }
-      }
-      const regionN = {
-        id: generateUuid(),
-        label: `Row N Rectangle 0`,
-        materialId: circle.rectangleMaterialId,
-        x: 0,
-        y: unitCellHeight / 2 + circle.radius,
-        height: unitCellHeight / 2 - circle.radius,
-        width: unitCellWidth,
-        collapsed: true,
-        showMaterialsDropdown: false
-      };
-      regionsList.push(regionN);
-      setRegions(regionsList);
-    } else if (circle.type === 'grid') {
-      const regionsList = [];
-      const regionWidth = unitCellWidth / circle.circleDivisions;
-      const regionHeight = unitCellHeight / circle.circleDivisions;
-      const numberOfRegions = Math.pow(circle.circleDivisions, 2);
-      const circleCenter = [unitCellWidth / 2, unitCellHeight / 2];
-      let circleArea = 0;
-      for (let i = 0; i < numberOfRegions; i++) {
-        const regionX = (i % circle.circleDivisions) * regionWidth;
-        const regionY = Math.floor(i / circle.circleDivisions) * regionHeight;
-        const regionCenter = [regionX + regionWidth / 2, regionY + regionHeight / 2];
-        const distance = Math.sqrt(
-          Math.pow(regionCenter[0] - circleCenter[0], 2) +
-            Math.pow(regionCenter[1] - circleCenter[1], 2)
-        );
-        const region = {
-          id: generateUuid(),
-          label: `Region ${i}`,
-          materialId:
-            distance <= circle.radius ? circle.circleMaterialId : circle.rectangleMaterialId,
-          x: regionX,
-          y: regionY,
-          height: regionHeight,
-          width: regionWidth,
-          collapsed: true,
-          showMaterialsDropdown: false
-        };
-        regionsList.push(region);
-        if (distance <= circle.radius) {
-          circleArea = circleArea + regionHeight * regionWidth;
-        }
-      }
-      if (
-        Math.abs(
-          (circleArea / (unitCellHeight * unitCellWidth) - circle.fraction) / circle.fraction
-        ) > 0.05
-      ) {
-        setError(
-          `The mesh to be generated has an area too different from the fraction provided (${Math.abs(
-            (100 * (circleArea / (unitCellHeight * unitCellWidth) - circle.fraction)) /
-              circle.fraction
-          ).toFixed(1)}% difference). Try increasing the number of divisions.`
-        );
-      }
-      setRegions(regionsList);
+  // Inclusões → regiões (substitui todas as regiões atuais; Ctrl+Z desfaz)
+  function generateInclusions() {
+    if (unitCellWidth === null || unitCellHeight === null) return;
+    const result = buildInclusions(inclusionSetup, unitCellWidth, unitCellHeight, periodicity);
+    if (result.errors.length > 0) {
+      setError(result.errors.join(' '));
+      return;
     }
-  }
-
-  function getMaxWidth(regions: IMeshRegion[], x: number, y: number) {
-    if (unitCellWidth === null || unitCellHeight === null) return null;
-    let maxWidth = unitCellWidth;
-    const nodeRegion = regions.find((region) => {
-      const decimals = 4;
-      let xEnd = region.x + region.width - 9 * Math.pow(10, -decimals - 4);
-      if (region.x + region.width === unitCellWidth) {
-        xEnd = unitCellWidth + 9 * Math.pow(10, -decimals - 4);
-      }
-      let yEnd = region.y + region.height - 9 * Math.pow(10, -decimals - 4);
-      if (region.y + region.height === unitCellHeight) {
-        yEnd = unitCellHeight + 9 * Math.pow(10, -decimals - 4);
-      }
-      return (
-        region.x - 9 * Math.pow(10, -decimals - 4) <= x &&
-        x < xEnd &&
-        region.y - 9 * Math.pow(10, -decimals - 4) <= y &&
-        y < yEnd
-      );
-    });
-    for (let i = 0; i < regions.length; i++) {
-      const region = regions[i];
-      let regionWidth = region.width;
-      if (nodeRegion && nodeRegion.id !== region.id && nodeRegion.x > region.x) {
-        regionWidth = regionWidth - (nodeRegion.x - region.x);
-      }
-      const decimals = regionWidth.toString().split('.')[1]?.length ?? 0;
-      const widthGcd = (regionWidth * Math.pow(10, decimals)) / divisionsByRegion;
-      const width = widthGcd / Math.pow(10, decimals);
-      if (width < maxWidth) {
-        maxWidth = width;
-      }
-    }
-    if (maxWidth < minElemSize && nodeRegion && minElemSize < nodeRegion?.width) {
-      maxWidth = minElemSize;
-    }
-    if (maxWidth > maxElemSize && nodeRegion) {
-      let divisor = 1;
-      while (nodeRegion?.width / divisor > maxElemSize) {
-        divisor++;
-      }
-      if (nodeRegion?.width / divisor >= minElemSize) {
-        maxWidth = nodeRegion?.width / divisor ?? maxWidth;
-      }
-    }
-    return maxWidth;
-  }
-
-  function getMaxHeight(regions: IMeshRegion[], x: number, y: number) {
-    if (unitCellWidth === null || unitCellHeight === null) return null;
-    let maxHeight = unitCellHeight;
-    const nodeRegion = regions.find((region) => {
-      const decimals = 4;
-      let xEnd = region.x + region.width - 9 * Math.pow(10, -decimals - 4);
-      if (region.x + region.width === unitCellWidth) {
-        xEnd = unitCellWidth + 9 * Math.pow(10, -decimals - 4);
-      }
-      let yEnd = region.y + region.height - 9 * Math.pow(10, -decimals - 4);
-      if (region.y + region.height === unitCellHeight) {
-        yEnd = unitCellHeight + 9 * Math.pow(10, -decimals - 4);
-      }
-      return (
-        region.x - 9 * Math.pow(10, -decimals - 4) <= x &&
-        x < xEnd &&
-        region.y - 9 * Math.pow(10, -decimals - 4) <= y &&
-        y < yEnd
-      );
-    });
-    for (let i = 0; i < regions.length; i++) {
-      const region = regions[i];
-      let regionHeight = region.height;
-      if (nodeRegion && nodeRegion.id !== region.id && nodeRegion.y > region.y) {
-        regionHeight = regionHeight - (nodeRegion.y - region.y);
-      }
-      const decimals = regionHeight.toString().split('.')[1]?.length ?? 0;
-      const heightGcd = (regionHeight * Math.pow(10, decimals)) / divisionsByRegion;
-      const height = heightGcd / Math.pow(10, decimals);
-
-      if (height < maxHeight) {
-        maxHeight = height;
-      }
-    }
-    if (maxHeight < minElemSize && nodeRegion && minElemSize < nodeRegion?.height) {
-      maxHeight = minElemSize;
-    }
-    if (maxHeight > maxElemSize && nodeRegion) {
-      let divisor = 1;
-      while (nodeRegion?.height / divisor > maxElemSize) {
-        divisor++;
-      }
-      if (nodeRegion?.height / divisor >= minElemSize) {
-        maxHeight = nodeRegion?.height / divisor ?? maxHeight;
-      }
-    }
-
-    return maxHeight;
-  }
-
-  function generateMesh() {
-    if (unitCellWidth === null || unitCellHeight === null) return null;
-    const decimals = Math.max(
-      unitCellWidth.toString().split('.')[1]?.length ?? 0,
-      unitCellHeight.toString().split('.')[1]?.length ?? 0
+    setRegions(result.regions);
+    log(
+      'info',
+      `Inclusions: ${inclusionSetup.inclusions.length} → ${result.regions.length} regions (${inclusionSetup.method}, n = ${inclusionSetup.n}).`
     );
-    const nodesList = [];
-    const facesList = [];
-    const elementsList = [];
-    const elementsFacesList: number[][] = [];
-    const supportedFacesList: number[] = [];
-    const periodicFacesList: number[][] = [];
-    let x = 0;
-    let y = 0;
-    let running = true;
-    let horizontalNodes = 1;
-    let verticalNodes = 1;
-    let trueWidth = unitCellWidth;
-    let trueHeight = unitCellHeight;
-    const regionsAuxList = regions;
-
-    while (running) {
-      for (let i = 0; i < regions.length; i++) {
-        const verticalLine = regions[i].x + regions[i].width;
-        const horizontalLine = regions[i].y + regions[i].height;
-        for (let j = 0; j < regionsAuxList.length; j++) {
-          const region = regionsAuxList[j];
-          if (
-            verticalLine > region.x &&
-            verticalLine < region.x + region.width &&
-            region.x + region.width - verticalLine > 9 * Math.pow(10, -decimals - 4) &&
-            verticalLine - region.x > 9 * Math.pow(10, -decimals - 4)
-          ) {
-            const region1 = {
-              id: generateUuid(),
-              label: region.label + '.1',
-              materialId: region.materialId,
-              x: verticalLine,
-              y: region.y,
-              height: region.height,
-              width: region.x + region.width - verticalLine,
-              collapsed: true,
-              showMaterialsDropdown: false
-            };
-            const region2 = {
-              id: generateUuid(),
-              label: region.label + '.2',
-              materialId: region.materialId,
-              x: region.x,
-              y: region.y,
-              height: region.height,
-              width: verticalLine - region.x,
-              collapsed: true,
-              showMaterialsDropdown: false
-            };
-            regionsAuxList.splice(j, 1, region1, region2);
-          }
-          if (
-            horizontalLine > region.y &&
-            horizontalLine < region.y + region.height &&
-            region.y + region.height - horizontalLine > 9 * Math.pow(10, -decimals - 4) &&
-            horizontalLine - region.y > 9 * Math.pow(10, -decimals - 4)
-          ) {
-            const region1 = {
-              id: generateUuid(),
-              label: region.label + '.1',
-              materialId: region.materialId,
-              x: region.x,
-              y: horizontalLine,
-              height: region.y + region.height - horizontalLine,
-              width: region.width,
-              collapsed: true,
-              showMaterialsDropdown: false
-            };
-            const region2 = {
-              id: generateUuid(),
-              label: region.label + '.2',
-              materialId: region.materialId,
-              x: region.x,
-              y: region.y,
-              height: horizontalLine - region.y,
-              width: region.width,
-              collapsed: true,
-              showMaterialsDropdown: false
-            };
-            regionsAuxList.splice(j, 1, region1, region2);
-          }
-        }
-      }
-      const presentRegion = regionsAuxList.find((region) => {
-        const decimals = 4;
-        let yEnd = region.y + region.height - 9 * Math.pow(10, -decimals - 4);
-        if (region.y + region.height >= unitCellHeight - 9 * Math.pow(10, -decimals - 4)) {
-          yEnd = unitCellHeight + 9 * Math.pow(10, -decimals - 4);
-        }
-        let xEnd = region.x + region.width - 9 * Math.pow(10, -decimals - 4);
-        if (region.x + region.width >= unitCellWidth - 9 * Math.pow(10, -decimals - 4)) {
-          xEnd = unitCellWidth + 9 * Math.pow(10, -decimals - 4);
-        }
-        return (
-          region.y - 9 * Math.pow(10, -decimals - 4) <= y &&
-          y < yEnd &&
-          region.x - 9 * Math.pow(10, -decimals - 4) <= x &&
-          x < xEnd
+    result.report.forEach((item) => {
+      const deviation = item.target > 0 ? item.achieved / item.target - 1 : 0;
+      if (item.outside) {
+        log(
+          'warn',
+          `${item.label}: part of it is outside the cell in a non-periodic direction and was cut off.`
         );
-      });
-      let width: number;
-      let height: number;
-      if (!presentRegion) {
-        width = 0;
-        height = 0;
+      } else if (Math.abs(deviation) > 0.05) {
+        log(
+          'warn',
+          `${item.label}: area ${(100 * deviation).toFixed(
+            1
+          )}% off the target. Increase n to follow the circle more closely.`
+        );
+      }
+    });
+  }
+
+  // Geração da malha num Web Worker (meshAlgorithm.ts): a interface não trava e dá para cancelar.
+  // O algoritmo é o mesmo de antes; aqui só se aplica o resultado ao estado.
+  const GENERATING = 'Generating mesh...';
+  async function generateMesh() {
+    if (unitCellWidth === null || unitCellHeight === null) return null;
+    const input = {
+      unitCellWidth,
+      unitCellHeight,
+      regions,
+      divisionsByRegion,
+      maxElemSize,
+      minElemSize,
+      supportType,
+      periodicity
+    };
+    setLoading(GENERATING);
+    setCancelLoading(() => () => cancelarGeracaoMalha());
+    try {
+      const { mesh, tempo_ms } = await gerarMalha(input);
+      if (!mesh) return null;
+      setMeshVersion((v) => v + 1);
+      log(
+        'ok',
+        `Mesh generated: ${mesh.elements.length} subvolumes, ${mesh.nodes.length} nodes, ${
+          mesh.supportedFaces.length
+        } restrained faces (${
+          tempo_ms < 1000 ? `${Math.round(tempo_ms)} ms` : `${(tempo_ms / 1000).toFixed(2)} s`
+        }).`
+      );
+      setRegions(mesh.regions);
+      // a geração divide as regiões nas linhas da malha: a assinatura vale para as regiões divididas
+      setMeshSignature(signatureOf(mesh.regions));
+      setNodes(mesh.nodes);
+      setFaces(mesh.faces);
+      setElements(mesh.elements);
+      setSupportedFaces(mesh.supportedFaces);
+      setElementsFaces(mesh.elementsFaces);
+      setCorrectedFacesIds(mesh.correctedFacesIds);
+      setStuffToShow({ ...stuffToShow, elements: true });
+    } catch (error) {
+      if (!(error instanceof GeracaoCancelada)) {
+        setError(error instanceof Error ? error.message : String(error));
       } else {
-        width = getMaxWidth([presentRegion], x, y) || 0;
-        height = getMaxHeight([presentRegion], x, y) || 0;
+        log('warn', 'Mesh generation cancelled; the previous mesh was kept.');
       }
+    } finally {
+      setCancelLoading(undefined);
+      setLoading(GENERATING, false);
+    }
+    return null;
+  }
 
-      nodesList.push([x, y]);
-      if (Number((x + width).toPrecision(15)) <= unitCellWidth + 9 * Math.pow(10, -decimals - 4)) {
-        x = Number((x + width).toPrecision(15));
-      } else {
-        if (
-          Number((y + height).toPrecision(15)) <=
-          unitCellHeight + 9 * Math.pow(10, -decimals - 4)
-        ) {
-          y = Number((y + height).toPrecision(15));
-          verticalNodes++;
-        } else {
-          horizontalNodes = nodesList.length / verticalNodes;
-          trueWidth = x;
-          trueHeight = y;
-          running = false;
-        }
-        x = 0;
-      }
-    }
-    const horizontalElements = horizontalNodes - 1;
-    const verticalElements = verticalNodes - 1;
-    const numElements = horizontalElements * verticalElements;
-    for (let i = 0; i < numElements + verticalElements; i++) {
-      if (i % (horizontalElements + 1) === 0) continue;
-      const element = [i + horizontalElements, i + horizontalElements + 1, i, i - 1];
-      elementsList.push(element);
-    }
-    for (let i = 0; i < (horizontalElements + 1) * (verticalElements + 1); i++) {
-      // Horizontal faces
-      if (i % (horizontalElements + 1) === 0) {
-        continue;
-      }
-      const face = [i, i - 1];
-      facesList.push(face);
-    }
-    for (let i = 0; i < nodesList.length - horizontalElements - 1; i++) {
-      // Vertical faces
-      const face = [i, i + horizontalElements + 1];
-      facesList.push(face);
-    }
-    for (let i = 0; i < elementsList.length; i++) {
-      const element = elementsList[i];
-      const face1 = facesList.findIndex(
-        (face) =>
-          (face[0] === element[0] && face[1] === element[1]) ||
-          (face[0] === element[1] && face[1] === element[0])
-      );
-      const face2 = facesList.findIndex(
-        (face) =>
-          (face[0] === element[1] && face[1] === element[2]) ||
-          (face[0] === element[2] && face[1] === element[1])
-      );
-      const face3 = facesList.findIndex(
-        (face) =>
-          (face[0] === element[2] && face[1] === element[3]) ||
-          (face[0] === element[3] && face[1] === element[2])
-      );
-      const face4 = facesList.findIndex(
-        (face) =>
-          (face[0] === element[3] && face[1] === element[0]) ||
-          (face[0] === element[0] && face[1] === element[3])
-      );
-      elementsFacesList.push([face1, face2, face3, face4]);
-    }
-
-    if (supportType === 'border') {
-      facesList.forEach((_, index) => {
-        let numberOfAppearences = 0;
-        for (let i = 0; i < elementsFacesList.length; i++) {
-          const elementFace = elementsFacesList[i];
-          if (elementFace.includes(index)) {
-            numberOfAppearences++;
-          }
-        }
-        if (numberOfAppearences === 1) {
-          supportedFacesList.push(index);
-        }
-      });
-    } else if (supportType === 'edges') {
-      const edge1 = nodesList.findIndex((node) => node[0] === 0 && node[1] === 0);
-      const edge2 = nodesList.findIndex((node) => node[0] === trueWidth && node[1] === 0);
-      const edge3 = nodesList.findIndex((node) => node[0] === trueWidth && node[1] === trueHeight);
-      const edge4 = nodesList.findIndex((node) => node[0] === 0 && node[1] === trueHeight);
-      facesList.forEach((face, index) => {
-        if (
-          face.includes(edge1) ||
-          face.includes(edge2) ||
-          face.includes(edge3) ||
-          face.includes(edge4)
-        ) {
-          supportedFacesList.push(index);
-        }
-      });
-    } else if (supportType === 'central') {
-      const centralCoordinateX = unitCellWidth / 2;
-
-      for (let i = 0; i < facesList.length; i++) {
-        const face = facesList[i];
-        const node1 = nodesList[face[0]];
-        const node2 = nodesList[face[1]];
-        if (
-          ((centralCoordinateX + 9 * Math.pow(10, -decimals - 4) >= node1[0] &&
-            centralCoordinateX - 9 * Math.pow(10, -decimals - 4) <= node2[0]) ||
-            (centralCoordinateX - 9 * Math.pow(10, -decimals - 4) <= node1[0] &&
-              centralCoordinateX + 9 * Math.pow(10, -decimals - 4) >= node2[0])) &&
-          (node1[1] === 0 ||
-            (node1[1] >= unitCellHeight - 9 * Math.pow(10, -decimals - 4) &&
-              node1[1] <= unitCellHeight + 9 * Math.pow(10, -decimals - 4))) &&
-          node1[0] !== node2[0]
-        ) {
-          supportedFacesList.push(i);
-        }
-      }
-    }
-    for (let i = 0; i < facesList.length; i++) {
-      const node1 = nodesList[facesList[i][0]];
-      const node2 = nodesList[facesList[i][1]];
-      if (
-        periodicity.horizontal &&
-        node1[0] === node2[0] &&
-        node1[0] >= unitCellWidth - 9 * Math.pow(10, -decimals - 4) &&
-        node1[0] <= unitCellWidth + 9 * Math.pow(10, -decimals - 4)
-      ) {
-        periodicFacesList.push([i, i - horizontalElements - periodicFacesList.length]);
-      }
-      if (
-        periodicity.vertical &&
-        node1[1] === node2[1] &&
-        node1[1] >= unitCellHeight - 9 * Math.pow(10, -decimals - 4) &&
-        node1[1] <= unitCellHeight + 9 * Math.pow(10, -decimals - 4)
-      ) {
-        periodicFacesList.push([i, i - horizontalElements * verticalElements]);
-      }
-    }
-    const correctedFacesIdsList: number[] = [];
-    let faceId = 0;
-    for (let i = 0; i < facesList.length; i++) {
-      if (periodicFacesList.map((face) => face[0]).includes(i)) {
-        // @ts-ignore
-        correctedFacesIdsList.push(periodicFacesList.find((face) => face[0] === i)[1]);
-      } else {
-        correctedFacesIdsList.push(faceId);
-        faceId++;
-      }
-    }
-
-    setRegions(regionsAuxList);
-    // a geração divide as regiões nas linhas da malha: a assinatura vale para as regiões divididas
-    setMeshSignature(signatureOf(regionsAuxList));
-    setNodes(nodesList);
-    setFaces(facesList);
-    setElements(elementsList);
-    setSupportedFaces(supportedFacesList);
-    setElementsFaces(elementsFacesList);
-    setCorrectedFacesIds(correctedFacesIdsList);
-    setStuffToShow({ ...stuffToShow, elements: true });
+  // ---------- modelos de célula ----------
+  function applyTemplate(model: TemplateModel, label: string) {
+    setUnitCellWidth(model.unitCellWidth);
+    setUnitCellHeight(model.unitCellHeight);
+    setMaterials(model.materials);
+    setRegions(model.regions);
+    setSupportType(model.supportType);
+    setPeriodicity(model.periodicity);
+    setDivisionsByRegion(model.divisionsByRegion);
+    setMaxElemSize(Math.max(model.unitCellWidth, model.unitCellHeight) / model.divisionsByRegion);
+    setMinElemSize(0);
+    setNodes([]);
+    setFaces([]);
+    setElements([]);
+    setSupportedFaces([]);
+    setElementsFaces([]);
+    setCorrectedFacesIds([]);
+    setMeshSignature(null);
+    setMeshVersion((v) => v + 1);
+    setInclusionSetup(model.inclusions ?? emptySetup());
+    page.set('mesh');
+    log(
+      'info',
+      `New cell from template "${label}": ${model.regions.length} regions, ${model.materials.length} materials.`
+    );
   }
 
   const meshStale =
@@ -740,6 +334,228 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
     return { materialErrors, regionErrors, blockers };
   }, [materials, regions, elements, nodes, supportedFaces, meshStale]);
 
+  // ---------- o que foi enviado à FVDAM ----------
+  // assinatura de tudo o que entra no .fvt; se mudar depois do envio, a entrada da FVDAM fica desatualizada
+  const inputSignature = JSON.stringify([
+    currentSignature,
+    meshVersion,
+    materials.map((m) => [m.id, m.label, m.young, m.poisson]),
+    supportedFaces
+  ]);
+  const [sentSignature, setSentSignature] = useState<string | null>(null);
+  const solveStale = solve.loaded && sentSignature !== null && sentSignature !== inputSignature;
+  useEffect(() => onSolveStale(solveStale), [solveStale]);
+  // .fvt aberto direto: não veio deste editor
+  useEffect(() => {
+    if (!solve.loaded) setSentSignature(null);
+  }, [solve.loaded]);
+
+  // avisa no console quando a malha fica desatualizada (uma vez por mudança)
+  useEffect(() => {
+    if (meshStale) log('warn', 'The inputs changed after the last mesh: the mesh is out of date.');
+  }, [meshStale]);
+
+  // ---------- desfazer / refazer ----------
+  const snapshot: IModelSnapshot = useMemo(
+    () => ({
+      unitCellWidth,
+      unitCellHeight,
+      materials,
+      regions,
+      nodes,
+      faces,
+      elements,
+      supportedFaces,
+      elementsFaces,
+      correctedFacesIds,
+      divisionsByRegion,
+      supportType,
+      periodicity,
+      maxElemSize,
+      minElemSize,
+      meshSignature,
+      meshVersion,
+      inclusionSetup
+    }),
+    [
+      unitCellWidth,
+      unitCellHeight,
+      materials,
+      regions,
+      nodes,
+      faces,
+      elements,
+      supportedFaces,
+      elementsFaces,
+      correctedFacesIds,
+      divisionsByRegion,
+      supportType,
+      periodicity,
+      maxElemSize,
+      minElemSize,
+      meshSignature,
+      meshVersion,
+      inclusionSetup
+    ]
+  );
+  const history = useRef({
+    past: [] as IModelSnapshot[],
+    future: [] as IModelSnapshot[],
+    present: snapshot,
+    lastChange: 0,
+    resetUntil: 0,
+    applyUntil: 0,
+    lastWasTyping: false
+  });
+  const [canUndoRedo, setCanUndoRedo] = useState({ undo: false, redo: false });
+  const refreshUndoRedo = () => {
+    const h = history.current;
+    const next = { undo: h.past.length > 0, redo: h.future.length > 0 };
+    setCanUndoRedo((prev) => (prev.undo === next.undo && prev.redo === next.redo ? prev : next));
+  };
+  function resetHistory() {
+    const h = history.current;
+    h.past = [];
+    h.future = [];
+    // ajustes automáticos logo depois de abrir (assinatura, tamanho máximo) não viram passo
+    h.resetUntil = Date.now() + 300;
+    refreshUndoRedo();
+  }
+  const sameSnapshot = (a: IModelSnapshot, b: IModelSnapshot) =>
+    (Object.keys(a) as (keyof IModelSnapshot)[]).every((key) => a[key] === b[key]);
+  useEffect(() => {
+    const h = history.current;
+    if (sameSnapshot(h.present, snapshot)) return;
+    const now = Date.now();
+    if (now < h.resetUntil || now < h.applyUntil || h.present.meshSignature === LOADED) {
+      h.present = snapshot;
+      return;
+    }
+    // digitação seguida (a anterior também foi digitação, há pouco) vira um passo só
+    const isTyping = now - typing.last < 50;
+    const merge = isTyping && h.lastWasTyping && now - h.lastChange < COALESCE_MS;
+    if (!merge) {
+      h.past.push(h.present);
+      if (h.past.length > HISTORY_LIMIT) h.past.shift();
+    }
+    h.lastWasTyping = isTyping;
+    h.future = [];
+    h.present = snapshot;
+    h.lastChange = now;
+    refreshUndoRedo();
+  }, [snapshot]);
+
+  function applySnapshot(s: IModelSnapshot) {
+    setUnitCellWidth(s.unitCellWidth);
+    setUnitCellHeight(s.unitCellHeight);
+    setMaterials(s.materials);
+    setRegions(s.regions);
+    setNodes(s.nodes);
+    setFaces(s.faces);
+    setElements(s.elements);
+    setSupportedFaces(s.supportedFaces);
+    setElementsFaces(s.elementsFaces);
+    setCorrectedFacesIds(s.correctedFacesIds);
+    setDivisionsByRegion(s.divisionsByRegion);
+    setSupportType(s.supportType);
+    setPeriodicity(s.periodicity);
+    setMaxElemSize(s.maxElemSize);
+    setMinElemSize(s.minElemSize);
+    setMeshSignature(s.meshSignature);
+    setMeshVersion(s.meshVersion);
+    setInclusionSetup(s.inclusionSetup ?? emptySetup());
+  }
+  const undo = useCallback(() => {
+    const h = history.current;
+    const previous = h.past.pop();
+    if (!previous) return;
+    h.future.push(h.present);
+    h.present = previous;
+    h.lastChange = 0;
+    h.applyUntil = Date.now() + 100;
+    applySnapshot(previous);
+    refreshUndoRedo();
+  }, []);
+  const redo = useCallback(() => {
+    const h = history.current;
+    const next = h.future.pop();
+    if (!next) return;
+    h.past.push(h.present);
+    h.present = next;
+    h.lastChange = 0;
+    h.applyUntil = Date.now() + 100;
+    applySnapshot(next);
+    refreshUndoRedo();
+  }, []);
+
+  // ---------- salvamento automático no navegador ----------
+  const [pendingRestore, setPendingRestore] = useState<IAutosave | null>(readAutosave);
+  const [autosaveNote, setAutosaveNote] = useState<string | null>(null);
+  useEffect(() => {
+    const hasModel =
+      (unitCellWidth !== null && unitCellWidth > 0) || materials.length > 0 || regions.length > 0;
+    if (!hasModel) return;
+    const timer = window.setTimeout(() => {
+      // meshVersion fica fora: vale só nesta sessão
+      const data: Partial<IModelSnapshot> = { ...snapshot };
+      delete data.meshVersion;
+      const save = (payload: any, meshOmitted: boolean) =>
+        window.localStorage.setItem(
+          AUTOSAVE_KEY,
+          JSON.stringify({ version: 1, savedAt: Date.now(), meshOmitted, data: payload })
+        );
+      try {
+        save(data, false);
+        setAutosaveNote(null);
+      } catch {
+        // malha grande demais para o localStorage (~5 MB): guarda só as entradas
+        try {
+          save(
+            {
+              ...data,
+              nodes: [],
+              faces: [],
+              elements: [],
+              supportedFaces: [],
+              elementsFaces: [],
+              correctedFacesIds: [],
+              meshSignature: null
+            },
+            true
+          );
+          setAutosaveNote(
+            'Autosave keeps the inputs only (the mesh is too large for the browser).'
+          );
+        } catch {
+          setAutosaveNote('Autosave is unavailable in this browser.');
+        }
+      }
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [snapshot]);
+
+  function restoreAutosave() {
+    if (!pendingRestore) return;
+    const d = pendingRestore.data;
+    resetHistory();
+    applySnapshot({ ...d, meshVersion: meshVersion + 1 });
+    setPendingRestore(null);
+    page.set('mesh');
+    log(
+      'info',
+      `Restored the model autosaved at ${new Date(pendingRestore.savedAt).toLocaleString()}` +
+        (pendingRestore.meshOmitted ? ' (inputs only: generate the mesh again).' : '.')
+    );
+  }
+  function discardAutosave() {
+    setPendingRestore(null);
+    try {
+      window.localStorage.removeItem(AUTOSAVE_KEY);
+    } catch {
+      // nada a fazer
+    }
+  }
+
   function sendToFvdam() {
     if (validation.blockers.length > 0) {
       setError(validation.blockers.join(' '));
@@ -748,6 +564,8 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
     page.set('mesh');
     generateJsonFile(false);
     generateFvtFile(false);
+    setSentSignature(inputSignature);
+    log('info', `Sent to FVDAM: ${elements.length} subvolumes, ${materials.length} materials.`);
   }
 
   function generateFvtFile(isDownload = true) {
@@ -929,8 +747,11 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
       unitCellHeight: unitCellHeight,
       divisionsByRegion: divisionsByRegion,
       supportType: supportType,
-      periodicity: periodicity
+      periodicity: periodicity,
+      // só quando há inclusões definidas; o núcleo Python e os scripts de regressão ignoram
+      ...(inclusionSetup.inclusions.length > 0 ? { inclusions: inclusionSetup } : {})
     };
+    ownMeshData.current = data;
     setMeshData(data);
 
     if (isDownload) {
@@ -1015,19 +836,21 @@ function MeshGeneratorController({ page, handleFileRead }: IMeshGeneratorControl
         state: minElemSize,
         set: setMinElemSize
       }}
-      extraZoom={{
-        state: extraZoom,
-        set: setExtraZoom
-      }}
       page={page}
-      circle={{
-        state: circle,
-        set: setCircle
-      }}
-      generateCircle={generateCircle}
+      inclusionSetup={{ state: inclusionSetup, set: setInclusionSetup }}
+      generateInclusions={generateInclusions}
       meshStale={meshStale}
       validation={validation}
       sendToFvdam={sendToFvdam}
+      applyTemplate={applyTemplate}
+      history={{ ...canUndoRedo, undoAction: undo, redoAction: redo }}
+      autosave={{
+        pending: pendingRestore,
+        note: autosaveNote,
+        restore: restoreAutosave,
+        discard: discardAutosave
+      }}
+      solve={{ ...solve, stale: solveStale, fromFile: solve.loaded && sentSignature === null }}
     />
   );
 }

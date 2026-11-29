@@ -17,11 +17,11 @@ export interface IContentControllerProps {
   nodesInfo: IState<NodesInfo>;
   elements: IState<IElement[]>;
   faces: IState<Face[]>;
-  getPieChartColors: (materials: Material[]) => string;
   results: IState<Results | undefined>;
   handleExecuteFvdam: (core: FvdamCore) => void;
   elapsedTime: IState<number>;
   pythonStatus: PythonRuntimeStatus;
+  inputStale: boolean;
 }
 export interface IContentViewProps {
   nodes: IState<Node[]>;
@@ -29,10 +29,10 @@ export interface IContentViewProps {
   nodesInfo: IState<NodesInfo>;
   elements: IState<IElement[]>;
   faces: IState<Face[]>;
-  getPieChartColors: (materials: Material[]) => string;
   results: IState<Results | undefined>;
   handleExecuteFvdam: (core: FvdamCore) => void;
   elapsedTime: IState<number>;
   meshData: any;
   pythonStatus: PythonRuntimeStatus;
+  inputStale: boolean;
 }

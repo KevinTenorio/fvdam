@@ -1,5 +1,7 @@
 // No model ficam as definições de types e interfaces do componente
 import { IState } from '/src/index.model';
+import { TemplateModel } from './templates';
+import { IInclusionSetup } from './inclusions';
 
 export interface IMeshGeneratorViewProps {
   unitCellWidth: IState<number | null>;
@@ -9,7 +11,7 @@ export interface IMeshGeneratorViewProps {
   nodes: IState<number[][]>;
   faces: IState<number[][]>;
   elements: IState<number[][]>;
-  generateMesh: () => void;
+  generateMesh: () => Promise<null>;
   stuffToShow: IState<IStuffToShow>;
   divisionsByRegion: IState<number>;
   generateFvtFile: (isDownload?: boolean) => void;
@@ -24,24 +26,59 @@ export interface IMeshGeneratorViewProps {
   correctedFacesIds: IState<number[]>;
   maxElemSize: IState<number>;
   minElemSize: IState<number>;
-  extraZoom: IState<number>;
   page: IState<string>;
-  circle: IState<{
-    radius: number;
-    edges: number;
-    showCircleInputs: boolean;
-    showCircleMaterials: boolean;
-    showRectangleMaterials: boolean;
-    circleMaterialId: string;
-    rectangleMaterialId: string;
-    fraction: number;
-    type: 'grid' | 'radial';
-    circleDivisions: number;
-  }>;
-  generateCircle: () => void;
+  inclusionSetup: IState<IInclusionSetup>;
+  generateInclusions: () => void;
   meshStale: boolean;
   validation: IMeshValidation;
   sendToFvdam: () => void;
+  applyTemplate: (model: TemplateModel, label: string) => void;
+  history: { undo: boolean; redo: boolean; undoAction: () => void; redoAction: () => void };
+  autosave: {
+    pending: IAutosave | null;
+    note: string | null;
+    restore: () => void;
+    discard: () => void;
+  };
+  // fromFile: a FVDAM tem um .fvt aberto direto, não a malha deste editor
+  solve: ISolveStatus & { stale: boolean; fromFile: boolean };
+}
+
+// estado da FVDAM visto pelo editor (vem do Home)
+export interface ISolveStatus {
+  // há uma malha carregada na seção da FVDAM
+  loaded: boolean;
+  hasResults: boolean;
+  running: boolean;
+}
+
+// tudo o que o desfazer/refazer e o salvamento automático guardam
+export interface IModelSnapshot {
+  unitCellWidth: number | null;
+  unitCellHeight: number | null;
+  materials: IMeshMaterial[];
+  regions: IMeshRegion[];
+  nodes: number[][];
+  faces: number[][];
+  elements: number[][];
+  supportedFaces: number[];
+  elementsFaces: number[][];
+  correctedFacesIds: number[];
+  divisionsByRegion: number;
+  supportType: string;
+  periodicity: { horizontal: boolean; vertical: boolean };
+  maxElemSize: number;
+  minElemSize: number;
+  meshSignature: string | null;
+  meshVersion: number;
+  inclusionSetup: IInclusionSetup;
+}
+
+export interface IAutosave {
+  version: 1;
+  savedAt: number;
+  meshOmitted: boolean;
+  data: Omit<IModelSnapshot, 'meshVersion'>;
 }
 
 export interface IMeshValidation {
@@ -88,6 +125,8 @@ export interface IMeshGeneratorControllerProps {
   page: IState<string>;
   handleFileRead: (file: any, textMode?: boolean) => void;
   parseFile: (fileStr: string) => void;
+  solve: ISolveStatus;
+  onSolveStale: (stale: boolean) => void;
 }
 
 export interface IMeshMaterial {

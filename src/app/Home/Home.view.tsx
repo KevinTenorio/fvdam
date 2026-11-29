@@ -3,7 +3,8 @@
 // É exportado para o controller
 import { useAppContext } from '../App.context';
 import { AppContext } from '../App.model';
-import Upload from '/src/components/atoms/Upload';
+import { useState } from 'react';
+import { LENGTH_UNITS, STRESS_UNITS } from '/src/commons/units';
 import { IState } from '/src/index.model';
 import {
   Node,
@@ -26,7 +27,6 @@ interface HomeViewProps {
   nodesInfo: IState<NodesInfo>;
   elements: IState<IElement[]>;
   faces: IState<Face[]>;
-  getPieChartColors: (materials: Material[]) => string;
   results: IState<Results | undefined>;
   handleExecuteFvdam: (core: FvdamCore) => void;
   page: IState<string>;
@@ -41,7 +41,6 @@ function HomeView({
   nodesInfo,
   elements,
   faces,
-  getPieChartColors,
   results,
   handleExecuteFvdam,
   page,
@@ -49,98 +48,157 @@ function HomeView({
   elapsedTime,
   pythonStatus
 }: HomeViewProps) {
-  const { fvdamFile, setFvdamFile }: AppContext = useAppContext();
+  const {
+    fvdamFile,
+    setFvdamFile,
+    unitIds,
+    setUnitIds,
+    setError,
+    log,
+    loadingMessages
+  }: AppContext = useAppContext();
+  const [dragging, setDragging] = useState(false);
+  // o modelo mudou depois de enviado: a seção da FVDAM mostra a entrada antiga
+  const [solveStale, setSolveStale] = useState(false);
+  const solve = {
+    loaded: page.state === 'fvdam' && nodes.state.length > 0,
+    hasResults: !!results.state,
+    running: loadingMessages.some(
+      (message) =>
+        message.startsWith('Executing FVDAM') || message.startsWith('Finishing the Python')
+    )
+  };
+
+  // escolher (ou soltar) um arquivo já abre o modelo; antes era escolher e depois clicar em Load
+  function openFile(file: File | undefined) {
+    if (!file) return;
+    const extension = file.name.split('.').pop()?.toLowerCase();
+    if (extension !== 'json' && extension !== 'fvt') {
+      setError(`"${file.name}" is not a .json model or a .fvt mesh.`);
+      return;
+    }
+    setFvdamFile(file);
+    log('info', `Opened ${file.name}`);
+    handleFileRead(file);
+  }
 
   return (
-    <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
-      <div
-        style={{
-          padding: '20px',
-          width: '100%',
-          height: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          flexDirection: 'column'
-        }}
-      >
-        <div // HEADER
-          style={{
-            width: '100%',
-            display: 'flex',
-            flexDirection: 'row',
-            alignItems: 'center'
-          }}
-        >
-          <div
-            style={{
-              marginRight: '20px',
-              marginLeft: '10px',
-              color: 'white',
-              fontWeight: 'bold',
-              fontSize: '22px'
-            }}
-          >
-            FVDAM
-          </div>
-          <Upload
-            file={{ state: fvdamFile, set: setFvdamFile }}
-            width="200px"
-            height="50px"
-            accept=".json,.fvt"
-          />
-          {fvdamFile && (
-            <button
-              className="button"
-              title="Open the selected .json model or .fvt mesh"
-              style={{
-                marginLeft: '20px',
-                cursor: 'pointer',
-                backgroundColor: 'rgba(0, 0, 0, 0.08)',
-                border: '1px solid var(--off-white)',
-                color: 'white',
-                padding: '10px',
-                borderRadius: '5px',
-                fontWeight: 'bold',
-                fontSize: '16px',
-                width: '80px'
-              }}
-              onClick={() => handleFileRead(fvdamFile)}
-            >
-              Load
-            </button>
-          )}
-          <div style={{ flex: '1' }} />
+    <div
+      className="home"
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes('Files')) {
+          event.preventDefault();
+          setDragging(true);
+        }
+      }}
+      onDragLeave={(event) => {
+        if (event.currentTarget === event.target) setDragging(false);
+      }}
+      onDrop={(event) => {
+        event.preventDefault();
+        setDragging(false);
+        openFile(event.dataTransfer.files?.[0]);
+      }}
+    >
+      <header className="home-header">
+        <div className="home-brand">
+          <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
+            <rect
+              x="1"
+              y="1"
+              width="20"
+              height="20"
+              fill="none"
+              stroke="#7fb2ff"
+              strokeWidth="1.5"
+            />
+            <path d="M1 11H21M11 1V21M6 1V11M16 11V21" stroke="#7fb2ff" strokeWidth="1" />
+          </svg>
+          <span className="home-title">FVDAM</span>
+          <span className="home-subtitle">Finite-volume homogenization</span>
         </div>
-        <div
-          style={{
-            marginTop: '20px',
-            width: '100%',
-            border: '1px solid var(--off-white)'
-          }}
-        />
-        <MeshGenerator page={page} handleFileRead={handleFileRead} parseFile={parseFile} />
-        {page.state === 'fvdam' && (
-          <FvdamContent
-            materials={materials}
-            nodes={nodes}
-            elements={elements}
-            faces={faces}
-            nodesInfo={nodesInfo}
-            results={results}
-            elapsedTime={elapsedTime}
-            handleExecuteFvdam={handleExecuteFvdam}
-            getPieChartColors={getPieChartColors}
-            pythonStatus={pythonStatus}
+        <span className="home-sep" aria-hidden="true" />
+        <label className="btn btn-dark home-open">
+          <input
+            type="file"
+            accept=".json,.fvt"
+            className="sr-only"
+            onChange={(event) => {
+              openFile(event.target.files?.[0]);
+              event.target.value = '';
+            }}
           />
+          Open model…
+        </label>
+        {fvdamFile?.name && (
+          <span className="home-file mono" title={fvdamFile.name}>
+            {fvdamFile.name}
+          </span>
         )}
+        <span style={{ flex: 1 }} />
         <div
-          style={{
-            marginTop: '10px',
-            width: '100%',
-            border: '1px solid var(--off-white)'
-          }}
+          className="home-units"
+          role="group"
+          aria-label="Display units"
+          title="Labels only. FVDAM is unit-free: C* comes out in the same stress unit as the material moduli, and lengths only label the geometry."
+        >
+          <span>Units</span>
+          <label>
+            <span className="sr-only">Length unit</span>
+            <span aria-hidden="true">length</span>
+            <select
+              value={unitIds.length}
+              onChange={(event) => setUnitIds({ ...unitIds, length: event.target.value })}
+            >
+              {LENGTH_UNITS.map((unit) => (
+                <option key={unit.id} value={unit.id}>
+                  {unit.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span className="sr-only">Stress unit</span>
+            <span aria-hidden="true">stress</span>
+            <select
+              value={unitIds.stress}
+              onChange={(event) => setUnitIds({ ...unitIds, stress: event.target.value })}
+            >
+              {STRESS_UNITS.map((unit) => (
+                <option key={unit.id} value={unit.id}>
+                  {unit.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </header>
+      {dragging && (
+        <div className="home-drop" aria-hidden="true">
+          Drop a .json model or .fvt mesh to open it
+        </div>
+      )}
+      <MeshGenerator
+        page={page}
+        handleFileRead={handleFileRead}
+        parseFile={parseFile}
+        solve={solve}
+        onSolveStale={setSolveStale}
+      />
+      {page.state === 'fvdam' && (
+        <FvdamContent
+          materials={materials}
+          nodes={nodes}
+          elements={elements}
+          faces={faces}
+          nodesInfo={nodesInfo}
+          results={results}
+          elapsedTime={elapsedTime}
+          handleExecuteFvdam={handleExecuteFvdam}
+          pythonStatus={pythonStatus}
+          inputStale={solveStale}
         />
-      </div>
+      )}
     </div>
   );
 }

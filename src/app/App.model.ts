@@ -1,3 +1,5 @@
+import { UnitSystem } from '/src/commons/units';
+import { ConsoleMessage } from './App.context';
 export interface AppViewProps {
   theme: Theme | undefined;
   token: string | undefined;
@@ -24,6 +26,12 @@ export interface AppContext {
   setMeshData: (meshData: any) => void;
   cancelLoading: (() => void) | undefined;
   setCancelLoading: (cancel: (() => void) | undefined) => void;
+  units: UnitSystem;
+  unitIds: { length: string; stress: string };
+  setUnitIds: (ids: { length: string; stress: string }) => void;
+  messages: ConsoleMessage[];
+  log: (level: ConsoleMessage['level'], text: string) => void;
+  clearMessages: () => void;
 }
 
 export interface PortalVars {
