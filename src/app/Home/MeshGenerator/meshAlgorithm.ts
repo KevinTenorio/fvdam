@@ -1,7 +1,12 @@
-// Algoritmo do gerador de malha, extraído sem mudanças de MeshGenerator.controller.tsx
-// para rodar num Web Worker (a geração não trava mais a interface).
-// O texto das funções é o mesmo de antes; só os valores que vinham do estado do React
-// (unitCellWidth, divisionsByRegion, ...) agora chegam como parâmetros.
+// Algoritmo do gerador de malha, extraído de MeshGenerator.controller.tsx para rodar num
+// Web Worker (a geração não trava a interface). Só os valores que vinham do estado do React
+// (unitCellWidth, divisionsByRegion, ...) chegam como parâmetros.
+// Otimização (2026-11-29), sem mudar o resultado:
+// - a passada que divide as regiões nas linhas das outras rodava de novo a cada nó gerado
+//   (custo nós × regiões²); como ela é determinística, depois de uma passada sem nenhuma
+//   divisão as seguintes também não dividem nada, e deixam de rodar;
+// - faces de cada subvolume, contagem de faces de borda e faces periódicas usam mapas em vez
+//   de buscas lineares dentro de laços (eram subvolumes × faces e faces × faces).
 // Regressão: os 35 .json de python/casos/regressao geram .fvt idênticos byte a byte.
 import generateUuid from '/src/commons/generateUuid';
 import { IMeshRegion } from './MeshGenerator.model';
@@ -156,9 +161,12 @@ export function generateMeshData(input: MeshInput): MeshOutput | null {
   let trueWidth = unitCellWidth;
   let trueHeight = unitCellHeight;
   const regionsAuxList = regions;
+  // a passada de divisão não muda mais nada depois de uma passada sem divisões
+  let splitsDone = false;
 
   while (running) {
-    for (let i = 0; i < regions.length; i++) {
+    let splitThisPass = false;
+    for (let i = 0; !splitsDone && i < regions.length; i++) {
       const verticalLine = regions[i].x + regions[i].width;
       const horizontalLine = regions[i].y + regions[i].height;
       for (let j = 0; j < regionsAuxList.length; j++) {
@@ -192,6 +200,7 @@ export function generateMeshData(input: MeshInput): MeshOutput | null {
             showMaterialsDropdown: false
           };
           regionsAuxList.splice(j, 1, region1, region2);
+          splitThisPass = true;
         }
         if (
           horizontalLine > region.y &&
@@ -222,9 +231,11 @@ export function generateMeshData(input: MeshInput): MeshOutput | null {
             showMaterialsDropdown: false
           };
           regionsAuxList.splice(j, 1, region1, region2);
+          splitThisPass = true;
         }
       }
     }
+    if (!splitThisPass) splitsDone = true;
     const presentRegion = regionsAuxList.find((region) => {
       const decimals = 4;
       let yEnd = region.y + region.height - 9 * Math.pow(10, -decimals - 4);
@@ -292,41 +303,34 @@ export function generateMeshData(input: MeshInput): MeshOutput | null {
     const face = [i, i + horizontalElements + 1];
     facesList.push(face);
   }
+  // primeira face com os dois nós (em qualquer ordem), como o findIndex de antes
+  const faceIndexByNodes = new Map<string, number>();
+  facesList.forEach((face, index) => {
+    const direct = face[0] + ',' + face[1];
+    const reverse = face[1] + ',' + face[0];
+    if (!faceIndexByNodes.has(direct)) faceIndexByNodes.set(direct, index);
+    if (!faceIndexByNodes.has(reverse)) faceIndexByNodes.set(reverse, index);
+  });
+  const faceOf = (a: number, b: number) => faceIndexByNodes.get(a + ',' + b) ?? -1;
   for (let i = 0; i < elementsList.length; i++) {
     const element = elementsList[i];
-    const face1 = facesList.findIndex(
-      (face) =>
-        (face[0] === element[0] && face[1] === element[1]) ||
-        (face[0] === element[1] && face[1] === element[0])
-    );
-    const face2 = facesList.findIndex(
-      (face) =>
-        (face[0] === element[1] && face[1] === element[2]) ||
-        (face[0] === element[2] && face[1] === element[1])
-    );
-    const face3 = facesList.findIndex(
-      (face) =>
-        (face[0] === element[2] && face[1] === element[3]) ||
-        (face[0] === element[3] && face[1] === element[2])
-    );
-    const face4 = facesList.findIndex(
-      (face) =>
-        (face[0] === element[3] && face[1] === element[0]) ||
-        (face[0] === element[0] && face[1] === element[3])
-    );
+    const face1 = faceOf(element[0], element[1]);
+    const face2 = faceOf(element[1], element[2]);
+    const face3 = faceOf(element[2], element[3]);
+    const face4 = faceOf(element[3], element[0]);
     elementsFacesList.push([face1, face2, face3, face4]);
   }
 
   if (supportType === 'border') {
+    // em quantos subvolumes cada face aparece (cada subvolume conta uma vez)
+    const appearances = new Array(facesList.length).fill(0);
+    elementsFacesList.forEach((elementFace) => {
+      new Set(elementFace).forEach((faceIndex) => {
+        if (faceIndex >= 0 && faceIndex < appearances.length) appearances[faceIndex]++;
+      });
+    });
     facesList.forEach((_, index) => {
-      let numberOfAppearences = 0;
-      for (let i = 0; i < elementsFacesList.length; i++) {
-        const elementFace = elementsFacesList[i];
-        if (elementFace.includes(index)) {
-          numberOfAppearences++;
-        }
-      }
-      if (numberOfAppearences === 1) {
+      if (appearances[index] === 1) {
         supportedFacesList.push(index);
       }
     });
@@ -388,10 +392,14 @@ export function generateMeshData(input: MeshInput): MeshOutput | null {
   }
   const correctedFacesIdsList: number[] = [];
   let faceId = 0;
+  // primeira face periódica correspondente, como o find de antes
+  const periodicPair = new Map<number, number>();
+  periodicFacesList.forEach((face) => {
+    if (!periodicPair.has(face[0])) periodicPair.set(face[0], face[1]);
+  });
   for (let i = 0; i < facesList.length; i++) {
-    if (periodicFacesList.map((face) => face[0]).includes(i)) {
-      // @ts-ignore
-      correctedFacesIdsList.push(periodicFacesList.find((face) => face[0] === i)[1]);
+    if (periodicPair.has(i)) {
+      correctedFacesIdsList.push(periodicPair.get(i) as number);
     } else {
       correctedFacesIdsList.push(faceId);
       faceId++;

@@ -16,6 +16,7 @@ import { AppContext } from '../../App.model';
 import { TemplateModel } from './templates';
 import { buildInclusions, emptySetup, IInclusionSetup } from './inclusions';
 import { typing } from './typing';
+import { regionLocator } from './regionIndex';
 
 const AUTOSAVE_KEY = 'fvdam.autosave';
 const HISTORY_LIMIT = 100;
@@ -299,6 +300,7 @@ function MeshGeneratorController({
     });
     // subvolumes fora de qualquer região (mesmo critério do generateFvtFile)
     let uncovered = 0;
+    const regionAt = regionLocator(regions);
     elements.forEach((element) => {
       if (!nodes[element[0]] || !nodes[element[2]]) return;
       const cx =
@@ -313,14 +315,7 @@ function MeshGeneratorController({
           nodes[element[2]][1] +
           nodes[element[3]][1]) /
         4;
-      const inside = regions.some(
-        (region) =>
-          cx >= region.x - 9 * Math.pow(10, -9) &&
-          cx < region.x + region.width &&
-          cy >= region.y - 9 * Math.pow(10, -9) &&
-          cy < region.y + region.height
-      );
-      if (!inside) uncovered++;
+      if (!regionAt(cx, cy)) uncovered++;
     });
     const blockers: string[] = [];
     if (elements.length === 0) blockers.push('Generate the mesh first.');
@@ -603,6 +598,12 @@ function MeshGeneratorController({
     }
 
     // Write elements
+    const regionAt = regionLocator(regions);
+    // material de cada região, pela posição na lista (antes um findIndex por subvolume)
+    const materialIndex = new Map<string, number>();
+    materials.forEach((material, index) => {
+      if (!materialIndex.has(material.id)) materialIndex.set(material.id, index);
+    });
     lines.push('');
     lines.push('%ELEMENT');
     lines.push(elements.length.toString());
@@ -623,15 +624,9 @@ function MeshGeneratorController({
           nodes[element[3]][1]) /
           4
       ];
-      const region = regions.find(
-        (region) =>
-          elementCenter[0] >= region.x - 9 * Math.pow(10, -9) &&
-          elementCenter[0] < region.x + region.width &&
-          elementCenter[1] >= region.y - 9 * Math.pow(10, -9) &&
-          elementCenter[1] < region.y + region.height
-      );
-      const materialNumber =
-        materials.findIndex((material) => material.id === region?.materialId) + 1;
+      // primeira região que contém o centro (mesmo critério do find de antes, com índice)
+      const region = regionAt(elementCenter[0], elementCenter[1]);
+      const materialNumber = (region ? materialIndex.get(region.materialId) ?? -1 : -1) + 1;
       lines.push(
         i.toString() +
           '\t' +
@@ -652,35 +647,24 @@ function MeshGeneratorController({
     }
 
     // Write faces
+    // primeira face com os dois nós, em qualquer ordem (antes um findIndex por face de subvolume)
+    const faceIndexByNodes = new Map<string, number>();
+    faces.forEach((face, index) => {
+      const direct = face[0] + ',' + face[1];
+      const reverse = face[1] + ',' + face[0];
+      if (!faceIndexByNodes.has(direct)) faceIndexByNodes.set(direct, index);
+      if (!faceIndexByNodes.has(reverse)) faceIndexByNodes.set(reverse, index);
+    });
+    const faceOf = (a: number, b: number) => faceIndexByNodes.get(a + ',' + b) ?? -1;
     lines.push('');
     lines.push('%ELEMENT.C4.FACES');
     lines.push(elements.length.toString());
     for (let i = 1; i < elements.length + 1; i++) {
       const element = elements[i - 1];
-      const face1 = faces.findIndex(
-        (face) =>
-          (face[0] === element[0] && face[1] === element[1]) ||
-          (face[0] === element[1] && face[1] === element[0])
-      );
-      const correctedFace1 = correctedFacesIds[face1] + 1;
-      const face2 = faces.findIndex(
-        (face) =>
-          (face[0] === element[1] && face[1] === element[2]) ||
-          (face[0] === element[2] && face[1] === element[1])
-      );
-      const correctedFace2 = correctedFacesIds[face2] + 1;
-      const face3 = faces.findIndex(
-        (face) =>
-          (face[0] === element[2] && face[1] === element[3]) ||
-          (face[0] === element[3] && face[1] === element[2])
-      );
-      const correctedFace3 = correctedFacesIds[face3] + 1;
-      const face4 = faces.findIndex(
-        (face) =>
-          (face[0] === element[3] && face[1] === element[0]) ||
-          (face[0] === element[0] && face[1] === element[3])
-      );
-      const correctedFace4 = correctedFacesIds[face4] + 1;
+      const correctedFace1 = correctedFacesIds[faceOf(element[0], element[1])] + 1;
+      const correctedFace2 = correctedFacesIds[faceOf(element[1], element[2])] + 1;
+      const correctedFace3 = correctedFacesIds[faceOf(element[2], element[3])] + 1;
+      const correctedFace4 = correctedFacesIds[faceOf(element[3], element[0])] + 1;
       lines.push(
         i.toString() +
           '\t' +
