@@ -13,7 +13,8 @@ import { useAppContext } from '../../App.context';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { gerarMalha, cancelarGeracaoMalha, GeracaoCancelada } from './meshGeneratorClient';
 import { AppContext } from '../../App.model';
-import { circleRegions, TemplateModel } from './templates';
+import { TemplateModel } from './templates';
+import { buildInclusions, emptySetup, IInclusionSetup } from './inclusions';
 import { typing } from './typing';
 
 const AUTOSAVE_KEY = 'fvdam.autosave';
@@ -70,29 +71,8 @@ function MeshGeneratorController({
   const [minElemSize, setMinElemSize] = useState<number>(0);
   // muda a cada malha nova (gerada, aberta ou restaurada): parte da assinatura do que foi enviado à FVDAM
   const [meshVersion, setMeshVersion] = useState(0);
-  const [circle, setCircle] = useState<{
-    radius: number;
-    edges: number;
-    circleMaterialId: string;
-    rectangleMaterialId: string;
-    showCircleMaterials: boolean;
-    showRectangleMaterials: boolean;
-    showCircleInputs: boolean;
-    fraction: number;
-    type: 'grid' | 'radial';
-    circleDivisions: number;
-  }>({
-    radius: 0,
-    edges: 0,
-    circleMaterialId: '',
-    rectangleMaterialId: '',
-    showCircleMaterials: false,
-    showRectangleMaterials: false,
-    showCircleInputs: false,
-    fraction: 0,
-    type: 'grid',
-    circleDivisions: 0
-  });
+  // inclusões circulares (definição editável; as regiões geradas ficam em `regions`)
+  const [inclusionSetup, setInclusionSetup] = useState<IInclusionSetup>(emptySetup);
 
   // Assinatura das entradas que definem a malha. Se mudar depois de gerar a malha,
   // a malha fica desatualizada e não pode ser enviada à FVDAM sem regerar.
@@ -138,6 +118,8 @@ function MeshGeneratorController({
       setDivisionsByRegion(meshData.divisionsByRegion);
       setSupportType(meshData.supportType);
       setPeriodicity(meshData.periodicity);
+      // definição das inclusões (opcional; .json antigos não têm)
+      setInclusionSetup(meshData.inclusions ?? emptySetup());
     } else {
       setNodes([]);
       setFaces([]);
@@ -152,6 +134,7 @@ function MeshGeneratorController({
       setDivisionsByRegion(2);
       setSupportType('none');
       setPeriodicity({ horizontal: true, vertical: true });
+      setInclusionSetup(emptySetup());
       setMeshSignature(null);
       page.set('mesh');
     }
@@ -174,12 +157,35 @@ function MeshGeneratorController({
     }
   }, [unitCellHeight, unitCellWidth]);
 
-  function generateCircle() {
-    if (unitCellWidth === null || unitCellHeight === null) return null;
-    const { regions: regionsList, error } = circleRegions(unitCellWidth, unitCellHeight, circle);
-    if (error) setError(error);
-    setRegions(regionsList);
-    log('info', `Circular inclusion: ${regionsList.length} regions (${circle.type}).`);
+  // Inclusões → regiões (substitui todas as regiões atuais; Ctrl+Z desfaz)
+  function generateInclusions() {
+    if (unitCellWidth === null || unitCellHeight === null) return;
+    const result = buildInclusions(inclusionSetup, unitCellWidth, unitCellHeight, periodicity);
+    if (result.errors.length > 0) {
+      setError(result.errors.join(' '));
+      return;
+    }
+    setRegions(result.regions);
+    log(
+      'info',
+      `Inclusions: ${inclusionSetup.inclusions.length} → ${result.regions.length} regions (${inclusionSetup.method}, n = ${inclusionSetup.n}).`
+    );
+    result.report.forEach((item) => {
+      const deviation = item.target > 0 ? item.achieved / item.target - 1 : 0;
+      if (item.outside) {
+        log(
+          'warn',
+          `${item.label}: part of it is outside the cell in a non-periodic direction and was cut off.`
+        );
+      } else if (Math.abs(deviation) > 0.05) {
+        log(
+          'warn',
+          `${item.label}: area ${(100 * deviation).toFixed(
+            1
+          )}% off the target. Increase n to follow the circle more closely.`
+        );
+      }
+    });
   }
 
   // Geração da malha num Web Worker (meshAlgorithm.ts): a interface não trava e dá para cancelar.
@@ -253,6 +259,7 @@ function MeshGeneratorController({
     setCorrectedFacesIds([]);
     setMeshSignature(null);
     setMeshVersion((v) => v + 1);
+    setInclusionSetup(model.inclusions ?? emptySetup());
     page.set('mesh');
     log(
       'info',
@@ -367,7 +374,8 @@ function MeshGeneratorController({
       maxElemSize,
       minElemSize,
       meshSignature,
-      meshVersion
+      meshVersion,
+      inclusionSetup
     }),
     [
       unitCellWidth,
@@ -386,7 +394,8 @@ function MeshGeneratorController({
       maxElemSize,
       minElemSize,
       meshSignature,
-      meshVersion
+      meshVersion,
+      inclusionSetup
     ]
   );
   const history = useRef({
@@ -454,6 +463,7 @@ function MeshGeneratorController({
     setMinElemSize(s.minElemSize);
     setMeshSignature(s.meshSignature);
     setMeshVersion(s.meshVersion);
+    setInclusionSetup(s.inclusionSetup ?? emptySetup());
   }
   const undo = useCallback(() => {
     const h = history.current;
@@ -737,7 +747,9 @@ function MeshGeneratorController({
       unitCellHeight: unitCellHeight,
       divisionsByRegion: divisionsByRegion,
       supportType: supportType,
-      periodicity: periodicity
+      periodicity: periodicity,
+      // só quando há inclusões definidas; o núcleo Python e os scripts de regressão ignoram
+      ...(inclusionSetup.inclusions.length > 0 ? { inclusions: inclusionSetup } : {})
     };
     ownMeshData.current = data;
     setMeshData(data);
@@ -825,11 +837,8 @@ function MeshGeneratorController({
         set: setMinElemSize
       }}
       page={page}
-      circle={{
-        state: circle,
-        set: setCircle
-      }}
-      generateCircle={generateCircle}
+      inclusionSetup={{ state: inclusionSetup, set: setInclusionSetup }}
+      generateInclusions={generateInclusions}
       meshStale={meshStale}
       validation={validation}
       sendToFvdam={sendToFvdam}

@@ -1,6 +1,7 @@
 // No model ficam as definições de types e interfaces do componente
 import { IState } from '/src/index.model';
 import { TemplateModel } from './templates';
+import { IInclusionSetup } from './inclusions';
 
 export interface IMeshGeneratorViewProps {
   unitCellWidth: IState<number | null>;
@@ -26,19 +27,8 @@ export interface IMeshGeneratorViewProps {
   maxElemSize: IState<number>;
   minElemSize: IState<number>;
   page: IState<string>;
-  circle: IState<{
-    radius: number;
-    edges: number;
-    showCircleInputs: boolean;
-    showCircleMaterials: boolean;
-    showRectangleMaterials: boolean;
-    circleMaterialId: string;
-    rectangleMaterialId: string;
-    fraction: number;
-    type: 'grid' | 'radial';
-    circleDivisions: number;
-  }>;
-  generateCircle: () => void;
+  inclusionSetup: IState<IInclusionSetup>;
+  generateInclusions: () => void;
   meshStale: boolean;
   validation: IMeshValidation;
   sendToFvdam: () => void;
@@ -81,6 +71,7 @@ export interface IModelSnapshot {
   minElemSize: number;
   meshSignature: string | null;
   meshVersion: number;
+  inclusionSetup: IInclusionSetup;
 }
 
 export interface IAutosave {

@@ -768,3 +768,42 @@
     display: inline;
   }
 }
+
+/* ---------- inclusões circulares ---------- */
+.mg-chip-light {
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.mg-chip-light:hover {
+  background: var(--surface-hover);
+}
+
+.mg-editor .btn[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.mg-inc-report {
+  font-size: var(--text-sm);
+}
+
+.mg-inc-report tr[data-warn] td {
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+}
+
+.mg-lod.mg-pick {
+  top: var(--space-3);
+  bottom: auto;
+  color: #fff;
+  background: rgba(31, 95, 191, 0.92);
+  border-color: #7fb2ff;
+}

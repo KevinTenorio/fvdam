@@ -3,6 +3,7 @@
 // próprio Kevin na regressão (alvenaria_1, matriz_fibra_7, frcm_alvenaria_1mm); todos são editáveis.
 import { IMeshMaterial, IMeshRegion } from './MeshGenerator.model';
 import generateUuid from '/src/commons/generateUuid';
+import { IInclusionSetup } from './inclusions';
 
 export interface CircleParams {
   radius: number;
@@ -197,6 +198,8 @@ export interface TemplateModel {
   supportType: string;
   periodicity: { horizontal: boolean; vertical: boolean };
   divisionsByRegion: number;
+  // definição editável das inclusões (modelo de fibra circular)
+  inclusions?: IInclusionSetup;
 }
 
 export interface CellTemplate {
@@ -401,7 +404,26 @@ export const CELL_TEMPLATES: CellTemplate[] = [
           regions,
           supportType: 'border',
           periodicity: { horizontal: true, vertical: true },
-          divisionsByRegion: 1
+          divisionsByRegion: 1,
+          // a mesma inclusão no editor "Circles…", para mover, redimensionar ou somar outras
+          inclusions: {
+            matrixMaterialId: matrix.id,
+            method: radial ? 'slices' : 'grid',
+            n: p.n,
+            inclusions: [
+              {
+                id: generateUuid(),
+                label: 'Fiber',
+                materialId: fiber.id,
+                cx: a / 2,
+                cy: a / 2,
+                sizeMode: 'fraction',
+                size: p.vf,
+                startAngle: 0,
+                endAngle: 360
+              }
+            ]
+          }
         },
         warning: error
       };

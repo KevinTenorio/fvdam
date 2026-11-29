@@ -15,6 +15,8 @@ import Viewport, { gridStep, Tool, ViewportHandle } from './Viewport';
 import { ConsolePanel, Step, StepBar } from './Workbench';
 import { CELL_TEMPLATES, paramError, TemplateParam } from './templates';
 import { markTyping } from './typing';
+import InclusionsEditor from './InclusionsEditor';
+import { newInclusion, previewShapes } from './inclusions';
 
 const SHORTCUTS: [string, string][] = [
   ['Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y)', 'Undo / redo'],
@@ -96,8 +98,8 @@ function MeshGeneratorView({
   correctedFacesIds,
   maxElemSize,
   minElemSize,
-  circle,
-  generateCircle,
+  inclusionSetup,
+  generateInclusions,
   meshStale,
   validation,
   sendToFvdam,
@@ -126,6 +128,10 @@ function MeshGeneratorView({
   const sendRef = useRef<HTMLButtonElement>(null);
   const [tool, setTool] = useState<Tool>('select');
   const [showShortcuts, setShowShortcuts] = useState(false);
+  // editor de inclusões aberto, inclusão em edição e escolha do centro no desenho
+  const [showInclusions, setShowInclusions] = useState(false);
+  const [activeInclusionId, setActiveInclusionId] = useState<string | null>(null);
+  const [pickingInclusionId, setPickingInclusionId] = useState<string | null>(null);
 
   // seções da barra lateral: abertas por padrão; os modelos de célula só quando não há célula
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
@@ -461,6 +467,7 @@ function MeshGeneratorView({
       }
       if (event.key === 'Escape') {
         setShowShortcuts(false);
+        setPickingInclusionId(null);
         setSelectedRegionId(null);
         return;
       }
@@ -619,6 +626,36 @@ function MeshGeneratorView({
         </button>
       </div>
     </Section>
+  );
+
+  // pré-visualização das inclusões no desenho, enquanto o editor está aberto
+  const inclusionOverlay = useMemo(
+    () =>
+      showInclusions && hasCell
+        ? previewShapes(
+            inclusionSetup.state,
+            unitCellWidth.state as number,
+            unitCellHeight.state as number,
+            periodicity.state
+          ).map((shape) => ({
+            ...shape,
+            color: materialById[shape.materialId]?.color ?? '#9aa3b2',
+            active: shape.inclusionId === activeInclusionId
+          }))
+        : [],
+    [
+      showInclusions,
+      hasCell,
+      inclusionSetup.state,
+      unitCellWidth.state,
+      unitCellHeight.state,
+      periodicity.state,
+      materialById,
+      activeInclusionId
+    ]
+  );
+  const pickingInclusion = inclusionSetup.state.inclusions.find(
+    (inc) => inc.id === pickingInclusionId
   );
 
   const meshStats = hasMesh
@@ -876,7 +913,7 @@ function MeshGeneratorView({
               </ul>
             )}
 
-            {selectedRegion && !circle.state.showCircleInputs && (
+            {selectedRegion && !showInclusions && (
               <div className="mg-editor" aria-label={`Edit ${selectedRegion.label}`}>
                 <div className="mg-editor-head">
                   <span className="eyebrow">Selected region</span>
@@ -981,133 +1018,33 @@ function MeshGeneratorView({
               </div>
             )}
 
-            {circle.state.showCircleInputs ? (
-              <div className="mg-editor" aria-label="Circular inclusion">
-                <div className="mg-editor-head">
-                  <span className="eyebrow">Circular inclusion</span>
-                </div>
-                <div className="notice notice-warn">Replaces all current regions.</div>
-                <fieldset className="mg-fieldset">
-                  <legend className="field-label">Subdivision</legend>
-                  <label className="check">
-                    <input
-                      type="radio"
-                      name="circleType"
-                      checked={circle.state.type === 'grid'}
-                      onChange={() => circle.set({ ...circle.state, type: 'grid' })}
-                    />
-                    Grid
-                  </label>
-                  <label className="check">
-                    <input
-                      type="radio"
-                      name="circleType"
-                      checked={circle.state.type === 'radial'}
-                      onChange={() => circle.set({ ...circle.state, type: 'radial' })}
-                    />
-                    Radial
-                  </label>
-                </fieldset>
-                <div className="field-row">
-                  <div className="field">
-                    <label htmlFor="radius">Volume fraction</label>
-                    <NumberField
-                      id="radius"
-                      emptyValue={0}
-                      value={circle.state.fraction}
-                      onChange={(newValue) => {
-                        const value = newValue ?? 0;
-                        circle.set({
-                          ...circle.state,
-                          radius:
-                            Math.sqrt(value / Math.PI) *
-                            Math.min(unitCellHeight.state || 0, unitCellWidth.state || 0),
-                          fraction: value
-                        });
-                      }}
-                    />
-                  </div>
-                  {circle.state.type === 'grid' ? (
-                    <div className="field">
-                      <label htmlFor="circleDivisions">Divisions</label>
-                      <NumberField
-                        id="circleDivisions"
-                        emptyValue={0}
-                        step="1"
-                        value={circle.state.circleDivisions}
-                        onChange={(value) =>
-                          circle.set({ ...circle.state, circleDivisions: value ?? 0 })
-                        }
-                      />
-                    </div>
-                  ) : (
-                    <div className="field">
-                      <label htmlFor="edges">Edges</label>
-                      <NumberField
-                        id="edges"
-                        emptyValue={0}
-                        step="1"
-                        value={circle.state.edges}
-                        onChange={(value) => circle.set({ ...circle.state, edges: value ?? 0 })}
-                      />
-                    </div>
-                  )}
-                </div>
-                <div className="field">
-                  <label htmlFor="circleMaterial">Inclusion material</label>
-                  <select
-                    id="circleMaterial"
-                    value={circle.state.circleMaterialId}
-                    onChange={(event) =>
-                      circle.set({ ...circle.state, circleMaterialId: event.target.value })
-                    }
-                  >
-                    <option value="">Choose…</option>
-                    {materialOptions}
-                  </select>
-                </div>
-                <div className="field">
-                  <label htmlFor="rectangleMaterial">Matrix material</label>
-                  <select
-                    id="rectangleMaterial"
-                    value={circle.state.rectangleMaterialId}
-                    onChange={(event) =>
-                      circle.set({ ...circle.state, rectangleMaterialId: event.target.value })
-                    }
-                  >
-                    <option value="">Choose…</option>
-                    {materialOptions}
-                  </select>
-                </div>
-                <div className="mg-item-actions">
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => circle.set({ ...circle.state, showCircleInputs: false })}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={
-                      !circle.state.circleMaterialId ||
-                      !circle.state.rectangleMaterialId ||
-                      !(circle.state.fraction > 0) ||
-                      (circle.state.type === 'grid'
-                        ? !(circle.state.circleDivisions > 0)
-                        : !(circle.state.edges > 0))
-                    }
-                    title="Replaces all regions with a circle inclusion"
-                    onClick={() => {
-                      generateCircle();
-                      setSelectedRegionId(null);
-                    }}
-                  >
-                    Generate circle
-                  </button>
-                </div>
-              </div>
+            {showInclusions && hasCell ? (
+              <InclusionsEditor
+                setup={inclusionSetup}
+                periodicity={periodicity.state}
+                divisionsByRegion={divisionsByRegion.state}
+                materials={materials.state}
+                cellW={unitCellWidth.state as number}
+                cellH={unitCellHeight.state as number}
+                len={len}
+                lengthUnit={units.length}
+                activeId={activeInclusionId}
+                setActiveId={setActiveInclusionId}
+                pickingId={pickingInclusionId}
+                setPickingId={(id) => {
+                  setPickingInclusionId(id);
+                  if (id) setTool('select');
+                }}
+                onGenerate={() => {
+                  generateInclusions();
+                  setSelectedRegionId(null);
+                  setPickingInclusionId(null);
+                }}
+                onClose={() => {
+                  setShowInclusions(false);
+                  setPickingInclusionId(null);
+                }}
+              />
             ) : (
               <div className="field-row">
                 <button
@@ -1124,9 +1061,28 @@ function MeshGeneratorView({
                   disabled={
                     !unitCellWidth.state || !unitCellHeight.state || materials.state.length === 0
                   }
-                  onClick={() => circle.set({ ...circle.state, showCircleInputs: true })}
+                  onClick={() => {
+                    setShowInclusions(true);
+                    setSelectedRegionId(null);
+                    if (inclusionSetup.state.inclusions.length === 0 && hasCell) {
+                      // primeira inclusão já posta no centro, com a matriz e o reforço sugeridos
+                      const [first, second] = materials.state;
+                      const inclusion = newInclusion(
+                        1,
+                        unitCellWidth.state as number,
+                        unitCellHeight.state as number,
+                        (second ?? first)?.id ?? ''
+                      );
+                      inclusionSetup.set({
+                        ...inclusionSetup.state,
+                        matrixMaterialId: inclusionSetup.state.matrixMaterialId || first?.id || '',
+                        inclusions: [inclusion]
+                      });
+                      setActiveInclusionId(inclusion.id);
+                    }
+                  }}
                 >
-                  + Circle…
+                  + Circles…
                 </button>
               </div>
             )}
@@ -1283,6 +1239,25 @@ function MeshGeneratorView({
             meshStale={meshStale}
             onRegenerate={() => generateMesh()}
             units={units}
+            overlay={inclusionOverlay}
+            onPickPoint={
+              pickingInclusion
+                ? (x, y) => {
+                    inclusionSetup.set({
+                      ...inclusionSetup.state,
+                      inclusions: inclusionSetup.state.inclusions.map((inc) =>
+                        inc.id === pickingInclusion.id ? { ...inc, cx: x, cy: y } : inc
+                      )
+                    });
+                    setPickingInclusionId(null);
+                  }
+                : null
+            }
+            pickHint={
+              pickingInclusion
+                ? `Click to place the center of ${pickingInclusion.label}.`
+                : undefined
+            }
             empty={
               <>
                 <strong>No unit cell yet</strong>

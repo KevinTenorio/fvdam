@@ -49,6 +49,21 @@ interface ViewportProps {
   onRegenerate: () => void;
   units: UnitSystem;
   empty: React.ReactNode;
+  // pré-visualização das inclusões (contornos em coordenadas do modelo)
+  overlay?: IOverlayShape[];
+  // modo "escolher ponto": o próximo clique no desenho chama esta função
+  onPickPoint?: ((x: number, y: number) => void) | null;
+  pickHint?: string;
+}
+
+export interface IOverlayShape {
+  key: string;
+  d: string;
+  color: string;
+  cx: number;
+  cy: number;
+  copy: boolean;
+  active: boolean;
 }
 
 // Camadas que o usuário liga e desliga no viewport (mesmos campos de stuffToShow)
@@ -172,7 +187,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     meshStale,
     onRegenerate,
     units,
-    empty
+    empty,
+    overlay = [],
+    onPickPoint,
+    pickHint
   },
   ref
 ) {
@@ -415,6 +433,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       return;
     }
     if (event.button !== 0) return;
+    if (onPickPoint) {
+      onPickPoint(roundTo(m.x, step), roundTo(m.y, step));
+      return;
+    }
     if (tool === 'supports') {
       const face = faceAt(m.x, m.y);
       if (face !== null) {
@@ -695,18 +717,19 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   // escala gráfica: ~100 px
   const barLength = hasCell ? niceLength(100 / scale) : 0;
 
-  const cursor =
-    dragging === 'pan'
-      ? 'grabbing'
-      : tool === 'pan' || spaceHeld
-      ? 'grab'
-      : tool === 'supports'
-      ? hoverFace !== null
-        ? 'pointer'
-        : 'crosshair'
-      : dragging === 'move'
-      ? 'move'
-      : 'default';
+  const cursor = onPickPoint
+    ? 'crosshair'
+    : dragging === 'pan'
+    ? 'grabbing'
+    : tool === 'pan' || spaceHeld
+    ? 'grab'
+    : tool === 'supports'
+    ? hoverFace !== null
+      ? 'pointer'
+      : 'crosshair'
+    : dragging === 'move'
+    ? 'move'
+    : 'default';
 
   const draftInfo =
     draft && dragging && dragging !== 'pan'
@@ -861,6 +884,19 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
                 strokeWidth={1}
                 vectorEffect="non-scaling-stroke"
               />
+              {overlay.map((shape) => (
+                <path
+                  key={shape.key}
+                  d={shape.d}
+                  fill={shape.color}
+                  fillOpacity={shape.copy ? 0.18 : 0.35}
+                  stroke={shape.active ? '#7fb2ff' : '#ffffff'}
+                  strokeWidth={shape.active ? 2 : 1.25}
+                  strokeDasharray="5 4"
+                  vectorEffect="non-scaling-stroke"
+                  pointerEvents="none"
+                />
+              ))}
             </g>
 
             {supports.map(
@@ -906,6 +942,27 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
                   </g>
                 )
             )}
+
+            {overlay
+              .filter((shape) => !shape.copy)
+              .map((shape) => (
+                <g key={`c-${shape.key}`} pointerEvents="none">
+                  <path
+                    d={`M${sx(shape.cx) - 6} ${sy(shape.cy)}h12M${sx(shape.cx)} ${
+                      sy(shape.cy) - 6
+                    }v12`}
+                    stroke="#14181f"
+                    strokeWidth={3.5}
+                  />
+                  <path
+                    d={`M${sx(shape.cx) - 6} ${sy(shape.cy)}h12M${sx(shape.cx)} ${
+                      sy(shape.cy) - 6
+                    }v12`}
+                    stroke={shape.active ? '#7fb2ff' : '#fff'}
+                    strokeWidth={1.5}
+                  />
+                </g>
+              ))}
 
             {tool === 'supports' && hoverA && hoverB && (
               <line
@@ -1039,6 +1096,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
             {(labels.tooSmall || labels.hidden > 0) && (
               <div className="mg-lod" role="note">
                 Some labels are hidden because they do not fit. Zoom in to see them.
+              </div>
+            )}
+            {onPickPoint && (
+              <div className="mg-lod mg-pick" role="status">
+                {pickHint || 'Click in the view to pick the point.'} Esc cancels.
               </div>
             )}
             {tool === 'supports' && faces.length === 0 && (
