@@ -10,6 +10,7 @@ import {
   FvdamCore,
   PythonRuntimeStatus
 } from '/src/app/Home/Home.model';
+import { IImportedMaterial } from '/src/app/Home/MeshGenerator/MeshGenerator.model';
 
 export interface IContentControllerProps {
   nodes: IState<Node[]>;
@@ -22,6 +23,7 @@ export interface IContentControllerProps {
   elapsedTime: IState<number>;
   pythonStatus: PythonRuntimeStatus;
   inputStale: boolean;
+  onUseAsMaterial: (material: IImportedMaterial) => void;
 }
 export interface IContentViewProps {
   nodes: IState<Node[]>;
@@ -35,4 +37,5 @@ export interface IContentViewProps {
   meshData: any;
   pythonStatus: PythonRuntimeStatus;
   inputStale: boolean;
+  onUseAsMaterial: (material: IImportedMaterial) => void;
 }

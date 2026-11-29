@@ -17,6 +17,12 @@ import { CELL_TEMPLATES, paramError, TemplateParam } from './templates';
 import { markTyping } from './typing';
 import InclusionsEditor from './InclusionsEditor';
 import { newInclusion, previewShapes } from './inclusions';
+import {
+  ORTHO_ROWS,
+  orthoSymbol,
+  orthotropicFromIsotropic,
+  swapOrthotropicAxes
+} from './orthotropic';
 
 const SHORTCUTS: [string, string][] = [
   ['Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y)', 'Undo / redo'],
@@ -100,6 +106,7 @@ function MeshGeneratorView({
   minElemSize,
   inclusionSetup,
   generateInclusions,
+  elementMaterials,
   meshStale,
   validation,
   sendToFvdam,
@@ -113,7 +120,9 @@ function MeshGeneratorView({
   const stress = unitSuffix(units.stress);
   const hasCell = (unitCellWidth.state || 0) > 0 && (unitCellHeight.state || 0) > 0;
   const generating = loadingMessages.includes(GENERATING);
-  const canGenerate = hasCell && regions.state.length > 0 && !generating;
+  // malha ajustada ao contorno: a célula é descrita pelas inclusões, sem regiões
+  const fitted = elementMaterials !== null;
+  const canGenerate = hasCell && (regions.state.length > 0 || fitted) && !generating;
 
   const hasMesh = elements.state.length > 0;
   const blockersText = validation.blockers.join('\n');
@@ -305,11 +314,15 @@ function MeshGeneratorView({
       state:
         !unitCellWidth.state && !unitCellHeight.state
           ? 'pending'
-          : !hasCell || regions.state.length === 0
+          : !hasCell || (regions.state.length === 0 && !fitted)
           ? 'error'
           : 'ok',
       detail: !hasCell
         ? 'set the cell size'
+        : fitted
+        ? `${short(unitCellWidth.state, 4)} × ${short(unitCellHeight.state, 4)}${
+            units.length ? ' ' + units.length : ''
+          } · fitted mesh`
         : regions.state.length === 0
         ? 'add regions'
         : `${short(unitCellWidth.state, 4)} × ${short(unitCellHeight.state, 4)}${
@@ -753,6 +766,13 @@ function MeshGeneratorView({
                       <span className="mg-item-meta mono">
                         {errors ? (
                           <span className="field-error">check values</span>
+                        ) : material.orthotropic ? (
+                          <>
+                            ortho · <span className="sym">E</span>
+                            <sub>2</sub> {short(material.orthotropic.E2)} ·{' '}
+                            <span className="sym">E</span>
+                            <sub>3</sub> {short(material.orthotropic.E3)}
+                          </>
                         ) : (
                           <>
                             <span className="sym">E</span> {short(material.young)} ·{' '}
@@ -774,31 +794,140 @@ function MeshGeneratorView({
                             }
                           />
                         </div>
-                        <div className="field-row">
-                          <div className="field">
-                            <label htmlFor={`material-${material.id}-young`}>
-                              Young <span className="sym">E</span>
-                              {stress}
-                            </label>
-                            <NumberField
-                              id={`material-${material.id}-young`}
-                              value={material.young}
-                              error={errors?.young}
-                              onChange={(value) => updateMaterial(material.id, { young: value })}
-                            />
-                          </div>
-                          <div className="field">
-                            <label htmlFor={`material-${material.id}-poisson`}>
-                              Poisson <span className="sym">ν</span>
-                            </label>
-                            <NumberField
-                              id={`material-${material.id}-poisson`}
-                              value={material.poisson}
-                              error={errors?.poisson}
-                              onChange={(value) => updateMaterial(material.id, { poisson: value })}
-                            />
+                        <div className="field">
+                          <span className="field-label" id={`material-${material.id}-type`}>
+                            Type
+                          </span>
+                          <div
+                            className="segmented"
+                            role="group"
+                            aria-labelledby={`material-${material.id}-type`}
+                          >
+                            <button
+                              type="button"
+                              aria-pressed={!material.orthotropic}
+                              onClick={() =>
+                                material.orthotropic &&
+                                updateMaterial(material.id, {
+                                  orthotropic: undefined,
+                                  young: material.young ?? material.orthotropic.E2,
+                                  poisson: material.poisson ?? material.orthotropic.nu23
+                                })
+                              }
+                            >
+                              Isotropic
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={!!material.orthotropic}
+                              title="Principal axes aligned with the cell. Python core only."
+                              onClick={() =>
+                                !material.orthotropic &&
+                                updateMaterial(material.id, {
+                                  orthotropic: orthotropicFromIsotropic(
+                                    material.young,
+                                    material.poisson
+                                  )
+                                })
+                              }
+                            >
+                              Orthotropic
+                            </button>
                           </div>
                         </div>
+                        {material.orthotropic ? (
+                          <>
+                            <p className="muted mg-hint">
+                              Axes: 1 = out of plane (continuous direction), 2 = horizontal, 3 =
+                              vertical. ν<sub>ij</sub> is the contraction along j under tension
+                              along i. Solved by the Python core only.
+                            </p>
+                            {ORTHO_ROWS.map((row) => (
+                              <div key={row.kind} className="mg-ortho-row">
+                                {row.keys.map((key) => {
+                                  const [symbol, index] = orthoSymbol(key);
+                                  const orthotropic = material.orthotropic;
+                                  if (!orthotropic) return null;
+                                  return (
+                                    <div className="field" key={key}>
+                                      <label htmlFor={`material-${material.id}-${key}`}>
+                                        <span className="sym">{symbol}</span>
+                                        <sub>{index}</sub>
+                                        {row.kind !== 'nu' && stress}
+                                      </label>
+                                      <NumberField
+                                        id={`material-${material.id}-${key}`}
+                                        value={orthotropic[key]}
+                                        error={errors?.[key]}
+                                        onChange={(value) =>
+                                          updateMaterial(material.id, {
+                                            orthotropic: { ...orthotropic, [key]: value }
+                                          })
+                                        }
+                                      />
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ))}
+                            {errors?.orthotropic && (
+                              <p className="field-error">{errors.orthotropic}</p>
+                            )}
+                            <div className="mg-inline">
+                              <span className="muted mg-hint">Swap axes (90° rotation):</span>
+                              {(
+                                [
+                                  [1, 2],
+                                  [1, 3],
+                                  [2, 3]
+                                ] as [1 | 2 | 3, 1 | 2 | 3][]
+                              ).map(([i, j]) => (
+                                <button
+                                  key={`${i}${j}`}
+                                  type="button"
+                                  className="btn"
+                                  title={`Exchange axes ${i} and ${j} (E, ν and G are remapped).`}
+                                  onClick={() =>
+                                    material.orthotropic &&
+                                    updateMaterial(material.id, {
+                                      orthotropic: swapOrthotropicAxes(material.orthotropic, i, j)
+                                    })
+                                  }
+                                >
+                                  {i}↔{j}
+                                </button>
+                              ))}
+                            </div>
+                          </>
+                        ) : (
+                          <div className="field-row">
+                            <div className="field">
+                              <label htmlFor={`material-${material.id}-young`}>
+                                Young <span className="sym">E</span>
+                                {stress}
+                              </label>
+                              <NumberField
+                                id={`material-${material.id}-young`}
+                                value={material.young}
+                                error={errors?.young}
+                                onChange={(value) => updateMaterial(material.id, { young: value })}
+                              />
+                            </div>
+                            <div className="field">
+                              <label htmlFor={`material-${material.id}-poisson`}>
+                                Poisson <span className="sym">ν</span>
+                              </label>
+                              <NumberField
+                                id={`material-${material.id}-poisson`}
+                                value={material.poisson}
+                                error={errors?.poisson}
+                                onChange={(value) =>
+                                  updateMaterial(material.id, { poisson: value })
+                                }
+                              />
+                            </div>
+                          </div>
+                        )}
                         <div className="field">
                           <label htmlFor={`material-${material.id}-color`}>Color</label>
                           <div className="mg-inline">
@@ -874,6 +1003,12 @@ function MeshGeneratorView({
                   {materialOptions}
                 </select>
               </div>
+            )}
+            {fitted && (
+              <p className="muted mg-hint">
+                Fitted mesh: the circles come from the inclusions (Circles…), and each subvolume
+                carries its own material. Generate regions in Circles… to go back to rectangles.
+              </p>
             )}
             {regions.state.length > 0 && (
               <ul className="mg-region-list" aria-label="Regions">
@@ -1229,6 +1364,7 @@ function MeshGeneratorView({
             elementsFaces={elementsFaces.state}
             correctedFacesIds={correctedFacesIds.state}
             supportedFaces={supportedFaces.state}
+            elementMaterials={elementMaterials}
             stuffToShow={stuffToShow}
             selectedRegionId={selectedRegionId}
             onSelectRegion={setSelectedRegionId}

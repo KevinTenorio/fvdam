@@ -12,6 +12,15 @@ nos detalhes que afetam o resultado:
 
 Um .json do gerador é convertido no texto .fvt por `gerar_fvt`, que é a tradução de
 `generateFvtFile` (src/app/Home/MeshGenerator/MeshGenerator.controller.tsx).
+
+Fases ortotrópicas (extensão do núcleo Python; o app TypeScript ainda não lê):
+
+- no .fvt, a seção `%MATERIAL.ORTHOTROPIC`, uma linha por material com
+  `id  E1  E2  E3  nu12  nu13  nu23  G12  G13  G23` (eixos do material = eixos da célula,
+  x1 contínuo). Pode conviver com `%MATERIAL.ISOTROPIC`, com ids distintos;
+- no .json, um material com a chave `"orthotropic": {"E1": ..., ..., "G23": ...}` vai para
+  essa seção (sem a chave, o material continua isotrópico com `young` e `poisson`);
+- em Python, `Material(..., C=matriz_6x6)` dá a rigidez direto.
 """
 
 from __future__ import annotations
@@ -23,14 +32,40 @@ from pathlib import Path
 
 import numpy as np
 
+from .material import CONSTANTES_ORTOTROPICAS, rigidez_isotropica, rigidez_ortotropica, verificar_ortotropia_alinhada
+
 
 @dataclass
 class Material:
+    """Fase da célula.
+
+    Isotrópica: E e nu. Ortotrópica: `ortotropicas` com E1..G23 (ver
+    CONSTANTES_ORTOTROPICAS) ou `C` 6x6 em Voigt [11, 22, 33, 23, 13, 12]. Se houver C,
+    ela prevalece. Para material não isotrópico, E e nu ficam NaN.
+    """
+
     id: int
-    E: float
-    nu: float
+    E: float = float("nan")
+    nu: float = float("nan")
     rotulo: str = ""
     area: float = 0.0
+    ortotropicas: dict | None = None
+    C: np.ndarray | None = None
+
+    @property
+    def isotropico(self) -> bool:
+        return self.C is None and self.ortotropicas is None
+
+    def rigidez(self) -> np.ndarray:
+        """Matriz C 6x6 da fase, conferida contra o que a formulação 2D admite."""
+        if self.C is not None:
+            return verificar_ortotropia_alinhada(self.C, self.rotulo or f"material {self.id}")
+        if self.ortotropicas is not None:
+            faltam = [k for k in CONSTANTES_ORTOTROPICAS if k not in self.ortotropicas]
+            if faltam:
+                raise ValueError(f"Material {self.id}: faltam as constantes {faltam}.")
+            return rigidez_ortotropica(*(float(self.ortotropicas[k]) for k in CONSTANTES_ORTOTROPICAS))
+        return rigidez_isotropica(self.E, self.nu)
 
 
 @dataclass
@@ -81,6 +116,7 @@ def ler_fvt_texto(texto: str, origem: str = "") -> Malha:
     nos_id: list[int] = []
     nos_xy: list[tuple[float, float]] = []
     materiais: list[Material] = []
+    materiais_orto: list[Material] = []
     rotulos: list[str] = []
     elem_mat_id: list[int] = []
     elem_mat_pos: list[int] = []
@@ -108,6 +144,17 @@ def ler_fvt_texto(texto: str, origem: str = "") -> Malha:
             for j in range(n):
                 c = _campos(linhas[i + 2 + j])
                 materiais.append(Material(id=_int(c[0]), E=_num(c[1]), nu=_num(c[2])))
+        elif linha == "%MATERIAL.ORTHOTROPIC":
+            n = int(linhas[i + 1])
+            for j in range(n):
+                c = _campos(linhas[i + 2 + j])
+                if len(c) < 10:
+                    raise ValueError(
+                        "%MATERIAL.ORTHOTROPIC: cada linha precisa de id e 9 constantes "
+                        "(E1 E2 E3 nu12 nu13 nu23 G12 G13 G23)."
+                    )
+                valores = dict(zip(CONSTANTES_ORTOTROPICAS, (_num(v) for v in c[1:10])))
+                materiais_orto.append(Material(id=_int(c[0]), ortotropicas=valores))
         elif linha == "%ELEMENT.C4":
             n = int(linhas[i + 1])
             for j in range(n):
@@ -130,6 +177,14 @@ def ler_fvt_texto(texto: str, origem: str = "") -> Malha:
                 c = _campos(linhas[i + 2 + j])
                 desloc_out.append((_int(c[1]), _int(c[2])))
 
+    if materiais_orto:
+        # Com fases ortotrópicas, os materiais ficam em ordem de id (as duas seções juntas),
+        # para que a posição `id - 1` usada na área continue apontando o material certo.
+        # Sem elas, a ordem é a do arquivo, como no app.
+        materiais = sorted(materiais + materiais_orto, key=lambda m: m.id)
+        ids = [m.id for m in materiais]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Id de material repetido entre %MATERIAL.ISOTROPIC e %MATERIAL.ORTHOTROPIC.")
     if not materiais or not nos_id:
         raise ValueError("Formato de arquivo inválido: sem nós ou sem materiais.")
     for k, r in enumerate(rotulos[: len(materiais)]):
@@ -235,13 +290,36 @@ def gerar_fvt(dados: dict) -> str:
     lines += ["", "%MATERIAL", str(len(materials)), "", "%MATERIAL.LABEL", str(len(materials))]
     for i, m in enumerate(materials, start=1):
         lines.append(f"{i}\t'{m['label']}'")
-    lines += ["", "%MATERIAL.ISOTROPIC", str(len(materials))]
-    for i, m in enumerate(materials, start=1):
-        lines.append(f"{i}\t{_js_num(m['young'])}\t{_js_num(m['poisson'])}")
+    orto = [i for i, m in enumerate(materials, start=1) if m.get("orthotropic")]
+    if not orto:
+        lines += ["", "%MATERIAL.ISOTROPIC", str(len(materials))]
+        for i, m in enumerate(materials, start=1):
+            lines.append(f"{i}\t{_js_num(m['young'])}\t{_js_num(m['poisson'])}")
+    else:
+        # Extensão do núcleo Python (o gerador TS não escreve esta seção).
+        iso = [i for i in range(1, len(materials) + 1) if i not in orto]
+        if iso:
+            lines += ["", "%MATERIAL.ISOTROPIC", str(len(iso))]
+            for i in iso:
+                m = materials[i - 1]
+                lines.append(f"{i}\t{_js_num(m['young'])}\t{_js_num(m['poisson'])}")
+        lines += ["", "%MATERIAL.ORTHOTROPIC", str(len(orto))]
+        for i in orto:
+            o = materials[i - 1]["orthotropic"]
+            faltam = [k for k in CONSTANTES_ORTOTROPICAS if k not in o]
+            if faltam:
+                raise ValueError(f"Material {materials[i - 1].get('label', i)}: faltam {faltam}.")
+            lines.append(f"{i}\t" + "\t".join(_js_num(o[k]) for k in CONSTANTES_ORTOTROPICAS))
 
     lines += ["", "%ELEMENT", str(len(elements)), "", "%ELEMENT.C4", str(len(elements))]
     tol = 9 * 10.0 ** -9
+    # malha ajustada ao contorno (fvdam.ajustada): material de cada subvolume no próprio .json
+    por_subvolume = dados.get("elementMaterials")
     for i, el in enumerate(elements, start=1):
+        if por_subvolume is not None:
+            numero = next((k for k, m in enumerate(materials) if m["id"] == por_subvolume[i - 1]), -1) + 1
+            lines.append(f"{i}\t{numero}\t0\t3\t{el[0] + 1}\t{el[1] + 1}\t{el[2] + 1}\t{el[3] + 1}")
+            continue
         cx = (nodes[el[0]][0] + nodes[el[1]][0] + nodes[el[2]][0] + nodes[el[3]][0]) / 4
         cy = (nodes[el[0]][1] + nodes[el[1]][1] + nodes[el[2]][1] + nodes[el[3]][1]) / 4
         region = next(

@@ -38,6 +38,8 @@ interface ViewportProps {
   elementsFaces: number[][];
   correctedFacesIds: number[];
   supportedFaces: number[];
+  // malha ajustada ao contorno: material de cada subvolume (as regiões não descrevem a célula)
+  elementMaterials?: string[] | null;
   stuffToShow: IState<IStuffToShow>;
   selectedRegionId: string | null;
   onSelectRegion: (id: string | null) => void;
@@ -177,6 +179,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     elementsFaces,
     correctedFacesIds,
     supportedFaces,
+    elementMaterials = null,
     stuffToShow,
     selectedRegionId,
     onSelectRegion,
@@ -568,8 +571,21 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   }, []);
 
   // ---------- regiões por material (um <path> por cor) ----------
+  // Malha ajustada: a cor vem do material de cada subvolume (quadriláteros quaisquer).
   const regionPaths = useMemo(() => {
     const groups: Record<string, string[]> = {};
+    if (elementMaterials) {
+      elements.forEach((element, index) => {
+        const ps = element.map((n) => nodes[n]);
+        if (ps.some((pt) => !pt)) return;
+        const id = elementMaterials[index];
+        const key = materialById[id] ? id : '';
+        (groups[key] ||= []).push(
+          `M${ps[0][0]} ${ps[0][1]}L${ps[1][0]} ${ps[1][1]}L${ps[2][0]} ${ps[2][1]}L${ps[3][0]} ${ps[3][1]}Z`
+        );
+      });
+      return Object.entries(groups).map(([materialId, list]) => ({ materialId, d: list.join('') }));
+    }
     shownRegions.forEach((r) => {
       const key = materialById[r.materialId] ? r.materialId : '';
       (groups[key] ||= []).push(`M${r.x} ${r.y}h${r.width}v${r.height}h${-r.width}Z`);
@@ -578,7 +594,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       materialId,
       d: list.join('')
     }));
-  }, [shownRegions, materialById]);
+  }, [shownRegions, materialById, elementMaterials, elements, nodes]);
 
   // ---------- rótulos com nível de detalhe ----------
   const inView = (X: number, Y: number) =>
@@ -859,7 +875,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
                   key={group.materialId || 'none'}
                   d={group.d}
                   fill={materialById[group.materialId]?.color || 'url(#mg-hatch)'}
-                  stroke="rgba(0,0,0,0.25)"
+                  stroke={elementMaterials ? 'none' : 'rgba(0,0,0,0.25)'}
                   strokeWidth={1}
                   vectorEffect="non-scaling-stroke"
                 />

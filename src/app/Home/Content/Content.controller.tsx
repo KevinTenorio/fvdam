@@ -16,7 +16,8 @@ function ContentController({
   handleExecuteFvdam,
   elapsedTime,
   pythonStatus,
-  inputStale
+  inputStale,
+  onUseAsMaterial
 }: IContentControllerProps) {
   const { meshData }: AppContext = useAppContext();
   return (
@@ -32,6 +33,7 @@ function ContentController({
       meshData={meshData}
       pythonStatus={pythonStatus}
       inputStale={inputStale}
+      onUseAsMaterial={onUseAsMaterial}
     />
   );
 }

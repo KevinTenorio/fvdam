@@ -31,8 +31,11 @@ export interface IInclusion {
 
 export interface IInclusionSetup {
   matrixMaterialId: string;
-  method: 'grid' | 'slices';
-  // grid: divisões por lado da célula; slices: arestas por quarto de círculo
+  // grid e slices geram regiões retangulares; fitted gera direto a malha ajustada ao
+  // contorno (quadriláteros, pacote Python fvdam.ajustada), sem regiões
+  method: 'grid' | 'slices' | 'fitted';
+  // grid: divisões por lado da célula; slices: arestas por quarto de círculo;
+  // fitted: subvolumes em cada lado do ladrilho de cada inclusão
   n: number | null;
   inclusions: IInclusion[];
 }
@@ -178,6 +181,13 @@ function region(
   };
 }
 
+// malha ajustada: só com periodicidade nas duas direções (os ladrilhos fecham a célula periódica)
+export function checkFitted(periodicity: { horizontal: boolean; vertical: boolean }) {
+  return periodicity.horizontal && periodicity.vertical
+    ? []
+    : ['The fitted mesh needs periodicity in both directions.'];
+}
+
 // verifica as entradas; lista vazia = pode gerar
 export function checkSetup(setup: IInclusionSetup, cellW: number, cellH: number) {
   const errors: string[] = [];
@@ -189,6 +199,14 @@ export function checkSetup(setup: IInclusionSetup, cellW: number, cellH: number)
         : 'Edges must be a whole number ≥ 1.'
     );
   if (setup.inclusions.length === 0) errors.push('Add at least one inclusion.');
+  if (setup.method === 'fitted') {
+    setup.inclusions.forEach((inclusion) => {
+      if (!isFull(inclusion))
+        errors.push(
+          `${inclusion.label || 'An inclusion'}: the fitted mesh takes full circles only.`
+        );
+    });
+  }
   setup.inclusions.forEach((inclusion) => {
     const name = inclusion.label || 'An inclusion';
     if (!inclusion.materialId) errors.push(`${name}: choose a material.`);

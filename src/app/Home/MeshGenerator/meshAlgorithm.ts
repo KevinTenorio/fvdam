@@ -8,6 +8,9 @@
 // - faces de cada subvolume, contagem de faces de borda e faces periódicas usam mapas em vez
 //   de buscas lineares dentro de laços (eram subvolumes × faces e faces × faces).
 // Regressão: os 35 .json de python/casos/regressao geram .fvt idênticos byte a byte.
+// Correção (2026-11-29): tolerância das bordas relativa à célula (ver `tol` abaixo). Com
+// dimensões de muitas casas decimais (ex.: altura √3), o gerador parava uma fileira antes e
+// perdia a periodicidade. As 35 malhas de regressão saem idênticas.
 import generateUuid from '/src/commons/generateUuid';
 import { IMeshRegion } from './MeshGenerator.model';
 
@@ -147,6 +150,21 @@ export function generateMeshData(input: MeshInput): MeshOutput | null {
     unitCellWidth.toString().split('.')[1]?.length ?? 0,
     unitCellHeight.toString().split('.')[1]?.length ?? 0
   );
+  // Tolerância das comparações com as bordas da célula. A antiga, 9·10^-(casas+4), some
+  // quando a dimensão tem muitas casas (ex.: altura √3 = 1.7320508075688772 dá 9e-20):
+  // o último passo, arredondado com toPrecision(15), passava da borda por ~1e-15 e o
+  // gerador parava uma fileira antes, e as faces de borda deixavam de ser periódicas.
+  // Agora a tolerância nunca fica abaixo de 1e-9 vezes a célula; nas células com poucas
+  // casas decimais ela é a mesma de antes.
+  const tol = Math.max(
+    9 * Math.pow(10, -decimals - 4),
+    1e-9 * Math.max(unitCellWidth, unitCellHeight)
+  );
+  // passo até a próxima linha de nós; se passar da borda por menos que tol, cai na borda
+  const step = (start: number, size: number, edge: number) => {
+    const next = Number((start + size).toPrecision(15));
+    return next > edge && next <= edge + tol ? edge : next;
+  };
   const nodesList = [];
   const facesList = [];
   const elementsList = [];
@@ -174,8 +192,8 @@ export function generateMeshData(input: MeshInput): MeshOutput | null {
         if (
           verticalLine > region.x &&
           verticalLine < region.x + region.width &&
-          region.x + region.width - verticalLine > 9 * Math.pow(10, -decimals - 4) &&
-          verticalLine - region.x > 9 * Math.pow(10, -decimals - 4)
+          region.x + region.width - verticalLine > tol &&
+          verticalLine - region.x > tol
         ) {
           const region1 = {
             id: generateUuid(),
@@ -205,8 +223,8 @@ export function generateMeshData(input: MeshInput): MeshOutput | null {
         if (
           horizontalLine > region.y &&
           horizontalLine < region.y + region.height &&
-          region.y + region.height - horizontalLine > 9 * Math.pow(10, -decimals - 4) &&
-          horizontalLine - region.y > 9 * Math.pow(10, -decimals - 4)
+          region.y + region.height - horizontalLine > tol &&
+          horizontalLine - region.y > tol
         ) {
           const region1 = {
             id: generateUuid(),
@@ -264,14 +282,11 @@ export function generateMeshData(input: MeshInput): MeshOutput | null {
     }
 
     nodesList.push([x, y]);
-    if (Number((x + width).toPrecision(15)) <= unitCellWidth + 9 * Math.pow(10, -decimals - 4)) {
-      x = Number((x + width).toPrecision(15));
+    if (step(x, width, unitCellWidth) <= unitCellWidth + tol) {
+      x = step(x, width, unitCellWidth);
     } else {
-      if (
-        Number((y + height).toPrecision(15)) <=
-        unitCellHeight + 9 * Math.pow(10, -decimals - 4)
-      ) {
-        y = Number((y + height).toPrecision(15));
+      if (step(y, height, unitCellHeight) <= unitCellHeight + tol) {
+        y = step(y, height, unitCellHeight);
         verticalNodes++;
       } else {
         horizontalNodes = nodesList.length / verticalNodes;
@@ -357,13 +372,10 @@ export function generateMeshData(input: MeshInput): MeshOutput | null {
       const node1 = nodesList[face[0]];
       const node2 = nodesList[face[1]];
       if (
-        ((centralCoordinateX + 9 * Math.pow(10, -decimals - 4) >= node1[0] &&
-          centralCoordinateX - 9 * Math.pow(10, -decimals - 4) <= node2[0]) ||
-          (centralCoordinateX - 9 * Math.pow(10, -decimals - 4) <= node1[0] &&
-            centralCoordinateX + 9 * Math.pow(10, -decimals - 4) >= node2[0])) &&
+        ((centralCoordinateX + tol >= node1[0] && centralCoordinateX - tol <= node2[0]) ||
+          (centralCoordinateX - tol <= node1[0] && centralCoordinateX + tol >= node2[0])) &&
         (node1[1] === 0 ||
-          (node1[1] >= unitCellHeight - 9 * Math.pow(10, -decimals - 4) &&
-            node1[1] <= unitCellHeight + 9 * Math.pow(10, -decimals - 4))) &&
+          (node1[1] >= unitCellHeight - tol && node1[1] <= unitCellHeight + tol)) &&
         node1[0] !== node2[0]
       ) {
         supportedFacesList.push(i);
@@ -376,16 +388,16 @@ export function generateMeshData(input: MeshInput): MeshOutput | null {
     if (
       periodicity.horizontal &&
       node1[0] === node2[0] &&
-      node1[0] >= unitCellWidth - 9 * Math.pow(10, -decimals - 4) &&
-      node1[0] <= unitCellWidth + 9 * Math.pow(10, -decimals - 4)
+      node1[0] >= unitCellWidth - tol &&
+      node1[0] <= unitCellWidth + tol
     ) {
       periodicFacesList.push([i, i - horizontalElements - periodicFacesList.length]);
     }
     if (
       periodicity.vertical &&
       node1[1] === node2[1] &&
-      node1[1] >= unitCellHeight - 9 * Math.pow(10, -decimals - 4) &&
-      node1[1] <= unitCellHeight + 9 * Math.pow(10, -decimals - 4)
+      node1[1] >= unitCellHeight - tol &&
+      node1[1] <= unitCellHeight + tol
     ) {
       periodicFacesList.push([i, i - horizontalElements * verticalElements]);
     }

@@ -17,6 +17,9 @@ export interface Material {
   label: string;
   poisson: number;
   young: number;
+  // fase ortotrópica (%MATERIAL.ORTHOTROPIC): E1 E2 E3 nu12 nu13 nu23 G12 G13 G23.
+  // Só o núcleo Python a usa; young e poisson ficam NaN.
+  orthotropic?: number[];
   C: math.Matrix;
   CIn: math.Matrix | math.MathCollection;
   COut: math.Matrix | math.MathCollection;

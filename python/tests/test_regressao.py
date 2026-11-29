@@ -2,6 +2,12 @@
 
 Para cada resultado em casos/regressao/referencia_ts/, roda o núcleo Python na mesma
 malha (.json do gerador ou, se não houver, .fvt) e compara C*.
+
+Desde a A05, o núcleo Python corrige a troca de γ12 e γ13 do código TS no problema
+antiplano (ver o docstring de nucleo.py). Como todas as malhas de regressão têm fases
+isotrópicas, o C* correto é o do TS com as linhas e colunas 4 e 5 (Voigt 13 e 12)
+permutadas, e G12 e G13 trocam de lugar. A comparação aplica essa permutação à
+referência; o resto continua exato.
 """
 
 import hashlib
@@ -17,6 +23,12 @@ from fvdam.nucleo import homogeneizar
 REG = Path(__file__).resolve().parents[1] / "casos" / "regressao"
 REFS = sorted((REG / "referencia_ts").glob("*.json"))
 TOL = 1e-6  # diferença relativa máxima em C*
+_P = [0, 1, 2, 3, 5, 4]  # permuta Voigt 13 ↔ 12
+_TROCA = {"G12": "G13", "G13": "G12"}
+
+
+def _C_ts_corrigida(Ch) -> np.ndarray:
+    return np.array(Ch)[np.ix_(_P, _P)]
 
 
 def _entrada(nome: str) -> Path:
@@ -27,7 +39,7 @@ def _entrada(nome: str) -> Path:
 @pytest.mark.parametrize("ref", REFS, ids=[r.stem for r in REFS])
 def test_C_igual_ao_typescript(ref):
     dados = json.loads(ref.read_text(encoding="utf-8"))
-    C_ts = np.array(dados["Ch"])
+    C_ts = _C_ts_corrigida(dados["Ch"])
     res = homogeneizar(ler(_entrada(ref.stem)))
     assert res.n_subvolumes == dados["n_subvolumes"]
     assert res.n_faces == dados["n_faces"]
@@ -40,7 +52,8 @@ def test_propriedades_iguais_ao_typescript(ref):
     dados = json.loads(ref.read_text(encoding="utf-8"))
     res = homogeneizar(ler(_entrada(ref.stem)))
     for k, v in dados["propriedades"].items():
-        assert res.propriedades[k] == pytest.approx(v, rel=TOL, abs=1e-9), k
+        k_novo = _TROCA.get(k, k)
+        assert res.propriedades[k_novo] == pytest.approx(v, rel=TOL, abs=1e-9), k
 
 
 def _hashes_ts():

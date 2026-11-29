@@ -4,6 +4,7 @@ import { IMeshMaterial } from './MeshGenerator.model';
 import { useMemo } from 'react';
 import {
   buildInclusions,
+  checkFitted,
   checkSetup,
   meshEstimate,
   IInclusion,
@@ -72,17 +73,18 @@ function InclusionsEditor({
   onClose
 }: Props) {
   const s = setup.state;
-  const errors = checkSetup(s, cellW, cellH);
-  // prévia do resultado (rápido): áreas e tamanho mínimo da malha
+  const fitted = s.method === 'fitted';
+  const errors = [...checkSetup(s, cellW, cellH), ...(fitted ? checkFitted(periodicity) : [])];
+  // prévia do resultado (rápido): áreas e tamanho mínimo da malha (só para os retângulos)
   const preview = useMemo(() => {
-    if (errors.length > 0) return null;
+    if (errors.length > 0 || fitted) return null;
     const result = buildInclusions(s, cellW, cellH, periodicity);
     return {
       ...meshEstimate(result.regions),
       regions: result.regions.length,
       report: result.report
     };
-  }, [s, cellW, cellH, periodicity, errors.length]);
+  }, [s, cellW, cellH, periodicity, errors.length, fitted]);
   const heavy = preview ? preview.subvolumes * Math.pow(divisionsByRegion, 2) > 3000 : false;
   const materialById = Object.fromEntries(materials.map((m) => [m.id, m]));
   const options = materials.map((material) => (
@@ -152,20 +154,27 @@ function InclusionsEditor({
       </div>
       <div className="field-row">
         <div className="field">
-          <label htmlFor="incMethod">Rectangles</label>
+          <label htmlFor="incMethod">Method</label>
           <select
             id="incMethod"
             value={s.method}
-            onChange={(event) => update({ method: event.target.value as 'grid' | 'slices' })}
-            title="Grid: the whole cell in n × n rectangles. Slices: each inclusion in horizontal strips, finer near the poles."
+            onChange={(event) =>
+              update({ method: event.target.value as 'grid' | 'slices' | 'fitted' })
+            }
+            title="Grid: the whole cell in n × n rectangles. Slices: each inclusion in horizontal strips, finer near the poles. Fitted: quadrilaterals that follow each circle (no regions)."
           >
-            <option value="grid">Grid n × n</option>
-            <option value="slices">Slices</option>
+            <option value="grid">Rectangles · grid n × n</option>
+            <option value="slices">Rectangles · slices</option>
+            <option value="fitted">Fitted mesh (quadrilaterals)</option>
           </select>
         </div>
         <div className="field">
           <label htmlFor="incN">
-            {s.method === 'grid' ? 'n (per side)' : 'n (edges per quarter)'}
+            {s.method === 'grid'
+              ? 'n (per side)'
+              : s.method === 'slices'
+              ? 'n (edges per quarter)'
+              : 'n (subvolumes per side)'}
           </label>
           <NumberField
             id="incN"
@@ -453,6 +462,15 @@ function InclusionsEditor({
         </table>
       )}
 
+      {fitted && (
+        <p className="muted mg-hint">
+          Quadrilaterals that follow each circle, made by the Python package in the browser
+          (fvdam.ajustada). Takes one inclusion, with concentric inclusions as rings (e.g. an
+          interphase), or two in the hexagonal / centered arrangement (centers half a cell apart in
+          both directions, n even). Volume fractions come out exact. Replaces the regions: materials
+          go with each subvolume. Python core only for orthotropic phases.
+        </p>
+      )}
       {errors.length > 0 && s.inclusions.length > 0 && (
         <div role="alert" className="field-error">
           {errors[0]}
@@ -466,10 +484,15 @@ function InclusionsEditor({
           type="button"
           className="btn btn-primary"
           disabled={errors.length > 0}
-          title={errors.join('\n') || 'Replace the regions with the inclusions and the matrix'}
+          title={
+            errors.join('\n') ||
+            (fitted
+              ? 'Generate the fitted mesh (replaces the regions and the mesh)'
+              : 'Replace the regions with the inclusions and the matrix')
+          }
           onClick={onGenerate}
         >
-          Generate regions
+          {fitted ? 'Generate fitted mesh' : 'Generate regions'}
         </button>
       </div>
     </div>

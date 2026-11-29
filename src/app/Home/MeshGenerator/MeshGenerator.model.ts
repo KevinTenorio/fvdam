@@ -2,6 +2,7 @@
 import { IState } from '/src/index.model';
 import { TemplateModel } from './templates';
 import { IInclusionSetup } from './inclusions';
+import { IOrthotropic } from './orthotropic';
 
 export interface IMeshGeneratorViewProps {
   unitCellWidth: IState<number | null>;
@@ -29,6 +30,8 @@ export interface IMeshGeneratorViewProps {
   page: IState<string>;
   inclusionSetup: IState<IInclusionSetup>;
   generateInclusions: () => void;
+  // malha ajustada ao contorno: material de cada subvolume (null = malha das regiões)
+  elementMaterials: string[] | null;
   meshStale: boolean;
   validation: IMeshValidation;
   sendToFvdam: () => void;
@@ -72,6 +75,8 @@ export interface IModelSnapshot {
   meshSignature: string | null;
   meshVersion: number;
   inclusionSetup: IInclusionSetup;
+  // malha ajustada ao contorno: material de cada subvolume (null = malha das regiões)
+  elementMaterials: string[] | null;
 }
 
 export interface IAutosave {
@@ -82,7 +87,8 @@ export interface IAutosave {
 }
 
 export interface IMeshValidation {
-  materialErrors: Record<string, { young?: string; poisson?: string }>;
+  // por material: erro por campo (young, poisson, E1..G23) e 'orthotropic' para o conjunto
+  materialErrors: Record<string, Record<string, string>>;
   regionErrors: Record<string, string>;
   blockers: string[];
 }
@@ -123,6 +129,8 @@ export interface IMeshGeneratorContext {
 
 export interface IMeshGeneratorControllerProps {
   page: IState<string>;
+  // fase ortotrópica vinda de uma homogeneização, a acrescentar à lista de materiais
+  importMaterial: IState<IImportedMaterial | null>;
   handleFileRead: (file: any, textMode?: boolean) => void;
   parseFile: (fileStr: string) => void;
   solve: ISolveStatus;
@@ -134,8 +142,15 @@ export interface IMeshMaterial {
   label: string;
   poisson: number | null;
   young: number | null;
+  // presente só em fase ortotrópica (aí young e poisson não são usados)
+  orthotropic?: IOrthotropic;
   color: string;
   collapsed: boolean;
+}
+
+export interface IImportedMaterial {
+  label: string;
+  orthotropic: IOrthotropic;
 }
 
 export interface IMeshRegion {
