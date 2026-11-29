@@ -10,6 +10,20 @@ ordem de operações por subvolume. Muda a implementação:
 
 Convenção de eixos (a mesma do código antigo): a célula está no plano x2–x3 e x1 é a
 direção contínua. Em notação de Voigt, a ordem é [11, 22, 33, 23, 13, 12].
+
+Fases ortotrópicas (A05): cada fase entra com sua C 6x6 (ver material.py), desde que
+ortotrópica com eixos alinhados aos da célula (Gattu et al., 2008, eq. 26). Para isso,
+duas diferenças em relação ao código TypeScript, inócuas ou de rótulo para fases
+isotrópicas:
+
+1. `phiIn[0,0]` usa C2323 (cisalhamento no plano) no termo em ∂²u2/∂y3², como na
+   formulação; o código antigo usava C1313, igual a C2323 só em material isotrópico.
+2. No problema antiplano, a derivada de u1 em y2 é γ12 (Voigt 5) e em y3 é γ13
+   (Voigt 4). O código antigo gravava as duas trocadas nas linhas e colunas de
+   concentração, de modo que C*[4,4] saía com o valor de G12 e C*[5,5] com o de G13
+   (G12 e G13 trocados nas propriedades). Para fases isotrópicas, o C* novo é o antigo
+   com as linhas e colunas 4 e 5 permutadas; com fases ortotrópicas, o antigo mistura
+   C1313 e C1212 e não tem conserto por permutação.
 """
 
 from __future__ import annotations
@@ -22,6 +36,7 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
 from .malha import Malha
+from .material import rigidez_isotropica  # noqa: F401  (reexportada; antes era definida aqui)
 
 # ------------------------------------------------------------------ constantes (calcConsts)
 
@@ -61,25 +76,6 @@ def _constantes():
 
 
 _AIn, _EIn, _MIn, _NIn, _PIn, _AOut, _MOut, _NOut, _POut = _constantes()
-
-
-# ------------------------------------------------------------------ material (getMaterials)
-
-
-def rigidez_isotropica(E: float, nu: float) -> np.ndarray:
-    """Matriz C 6x6 (Voigt, cisalhamento de engenharia), como buildMaterialMatrices."""
-    C = np.array(
-        [
-            [1 - nu, nu, nu, 0, 0, 0],
-            [nu, 1 - nu, nu, 0, 0, 0],
-            [nu, nu, 1 - nu, 0, 0, 0],
-            [0, 0, 0, (1 - 2 * nu) / 2, 0, 0],
-            [0, 0, 0, 0, (1 - 2 * nu) / 2, 0],
-            [0, 0, 0, 0, 0, (1 - 2 * nu) / 2],
-        ],
-        float,
-    )
-    return E / ((1 + nu) * (1 - 2 * nu)) * C
 
 
 # ------------------------------------------------------------------ resultado
@@ -159,7 +155,7 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts") -> Resultado:
     nf = malha.n_faces
 
     # ---- materiais por subvolume
-    Cmat = np.array([rigidez_isotropica(m.E, m.nu) for m in malha.materiais])
+    Cmat = np.array([m.rigidez() for m in malha.materiais])
     C = Cmat[malha.elem_material]  # (ne, 6, 6)
 
     # ---- geometria (calcDB): y com sinal trocado
@@ -209,11 +205,15 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts") -> Resultado:
         BOut[:, 2 * k : 2 * k + 2, 2 * k : 2 * k + 2] = JInv
 
     # ---- calcPhiTheta
+    # Nomes locais (herdados do TS) em índices de Voigt base 0 do plano x2–x3:
+    # C11 = C2222, C12 = C2233, C21 = C3322, C22 = C3333, C33 = C2323, C44 = C1313,
+    # C55 = C1212. Em Gattu et al. (2008): C22, C23, C23, C33, C44, C55, C66.
     J22, J23, J32, J33 = JInv[:, 0, 0], JInv[:, 0, 1], JInv[:, 1, 0], JInv[:, 1, 1]
     C11, C12, C21, C22 = C[:, 1, 1], C[:, 1, 2], C[:, 2, 1], C[:, 2, 2]
     C33, C44, C55 = C[:, 3, 3], C[:, 4, 4], C[:, 5, 5]
     phiIn = np.empty((ne, 2, 2))
-    phiIn[:, 0, 0] = C11 * (J22**2 + J23**2) + C44 * (J32**2 + J33**2)
+    # Termo em ∂²u2/∂y3²: C2323 (o código TS usava C1313; ver o docstring do módulo).
+    phiIn[:, 0, 0] = C11 * (J22**2 + J23**2) + C33 * (J32**2 + J33**2)
     phiIn[:, 0, 1] = (C12 + C33) * (J22 * J32 + J23 * J33)
     phiIn[:, 1, 0] = phiIn[:, 0, 1]
     phiIn[:, 1, 1] = C22 * (J32**2 + J33**2) + C33 * (J22**2 + J23**2)
@@ -315,10 +315,13 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts") -> Resultado:
             axis=1,
         )
         Conc[:, 0:4, m] = media / ep[m]
-    for m in range(2):
+    # Antiplano: caso 0 impõe γ12 (Voigt 5), caso 1 impõe γ13 (Voigt 4). A derivada de
+    # u1 em y2 é γ12 (linha 5) e em y3 é γ13 (linha 4). O código TS usava as posições
+    # 4 e 5 trocadas (ver o docstring do módulo).
+    for m, coluna in ((0, 5), (1, 4)):
         ep = epOut[:, m]
-        Conc[:, 4, 4 + m] = (ep[0] + J[:, 0, 0] * W1[:, 0, m] + J[:, 0, 1] * W1[:, 1, m]) / ep[m]
-        Conc[:, 5, 4 + m] = (ep[1] + J[:, 1, 0] * W1[:, 0, m] + J[:, 1, 1] * W1[:, 1, m]) / ep[m]
+        Conc[:, 5, coluna] = (ep[0] + J[:, 0, 0] * W1[:, 0, m] + J[:, 0, 1] * W1[:, 1, m]) / ep[m]
+        Conc[:, 4, coluna] = (ep[1] + J[:, 1, 0] * W1[:, 0, m] + J[:, 1, 1] * W1[:, 1, m]) / ep[m]
 
     # ---- homogenize: média ponderada pela área
     area_total = area.sum()

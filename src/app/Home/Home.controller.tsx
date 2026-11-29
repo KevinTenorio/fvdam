@@ -20,6 +20,7 @@ import getElements from './getElements';
 import getFaces from './getFaces';
 import * as math from 'mathjs';
 import { executarFvdamPython, prepararFvdamPython } from './python/fvdamPython';
+import { IImportedMaterial } from './MeshGenerator/MeshGenerator.model';
 import { executarFvdamTs, cancelarFvdamTs, ExecucaoCancelada } from './typescript/fvdamTs';
 
 function HomeController() {
@@ -43,6 +44,8 @@ function HomeController() {
   // texto .fvt da célula carregada (entrada do núcleo Python)
   const [inputText, setInputText] = useState<string>();
   const [pythonStatus, setPythonStatus] = useState<PythonRuntimeStatus>('loading');
+  // resultado de uma homogeneização levado ao modelador como fase ortotrópica
+  const [importMaterial, setImportMaterial] = useState<IImportedMaterial | null>(null);
 
   // baixa o runtime Python em segundo plano assim que o app abre
   useEffect(() => {
@@ -199,6 +202,11 @@ function HomeController() {
       setLoading(EXECUTING, false);
       return;
     }
+    if (inputText.includes('%MATERIAL.ORTHOTROPIC')) {
+      setError('The TypeScript core reads only isotropic phases. Use the Python core.');
+      setLoading(EXECUTING, false);
+      return;
+    }
     // núcleo TypeScript num Web Worker: a interface continua respondendo e dá para cancelar
     setCancelLoading(() => () => cancelarFvdamTs());
     try {
@@ -296,6 +304,7 @@ function HomeController() {
       parseFile={parseFile}
       elapsedTime={{ state: elapsedTime, set: setElapsedTime }}
       pythonStatus={pythonStatus}
+      importMaterial={{ state: importMaterial, set: setImportMaterial }}
     />
   );
 }

@@ -41,6 +41,31 @@ def homogeneizar_texto(texto: str, formato: str = "fvt", faces_repetidas: str = 
     }
 
 
+def malha_ajustada(especificacao: str) -> dict:
+    """Malha ajustada ao contorno para o modelador do app (método "fitted" das inclusões).
+
+    especificacao (JSON): {"largura", "altura", "n", "idsMateriais": [...],
+    "materialFora": id, "inclusoes": [{"cx", "cy", "raio", "material": id}, ...]}.
+    Devolve as chaves de malha do .json do modelador (ver `ajustada.para_json`), mais
+    `n_subvolumes` e `fracoes` (fração de área por id de material).
+    """
+    from .ajustada import celula_de_inclusoes, fracoes, para_json
+    from .malha import Material
+
+    e = json.loads(especificacao)
+    ids = list(e["idsMateriais"])
+    indice = {m: k for k, m in enumerate(ids)}
+    if e["materialFora"] not in indice or any(i["material"] not in indice for i in e["inclusoes"]):
+        raise ValueError("Escolha o material da matriz e de cada inclusão.")
+    materiais = [Material(id=k + 1, E=1.0, nu=0.0) for k in range(len(ids))]  # só a malha importa aqui
+    inclusoes = [dict(cx=i["cx"], cy=i["cy"], raio=i["raio"], material=indice[i["material"]]) for i in e["inclusoes"]]
+    malha = celula_de_inclusoes(e["largura"], e["altura"], inclusoes, indice[e["materialFora"]], materiais, n=int(e["n"]))
+    saida = para_json(malha, ids)
+    saida["n_subvolumes"] = int(malha.n_subvolumes)
+    saida["fracoes"] = {ids[k]: float(f) for k, f in enumerate(fracoes(malha))}
+    return saida
+
+
 def versoes() -> dict:
     return {
         "fvdam": __version__,

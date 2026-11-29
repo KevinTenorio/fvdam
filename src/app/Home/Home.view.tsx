@@ -18,6 +18,7 @@ import {
 } from './Home.model';
 import './Home.style.css';
 import MeshGenerator from './MeshGenerator';
+import { IImportedMaterial } from './MeshGenerator/MeshGenerator.model';
 import FvdamContent from './Content';
 
 interface HomeViewProps {
@@ -33,6 +34,7 @@ interface HomeViewProps {
   parseFile: (fileStr: string) => void;
   elapsedTime: IState<number>;
   pythonStatus: PythonRuntimeStatus;
+  importMaterial: IState<IImportedMaterial | null>;
 }
 function HomeView({
   handleFileRead,
@@ -46,7 +48,8 @@ function HomeView({
   page,
   parseFile,
   elapsedTime,
-  pythonStatus
+  pythonStatus,
+  importMaterial
 }: HomeViewProps) {
   const {
     fvdamFile,
@@ -180,6 +183,7 @@ function HomeView({
       )}
       <MeshGenerator
         page={page}
+        importMaterial={importMaterial}
         handleFileRead={handleFileRead}
         parseFile={parseFile}
         solve={solve}
@@ -197,6 +201,7 @@ function HomeView({
           handleExecuteFvdam={handleExecuteFvdam}
           pythonStatus={pythonStatus}
           inputStale={solveStale}
+          onUseAsMaterial={(material) => importMaterial.set(material)}
         />
       )}
     </div>

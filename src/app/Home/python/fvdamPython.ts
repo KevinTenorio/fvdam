@@ -75,6 +75,41 @@ export function executarFvdamPython(
   });
 }
 
+// Malha ajustada ao contorno (fvdam.ajustada) para o modelador: quadriláteros que
+// acompanham inclusões circulares. Roda no mesmo worker do núcleo.
+export interface EspecificacaoMalhaAjustada {
+  largura: number;
+  altura: number;
+  n: number;
+  idsMateriais: string[];
+  materialFora: string;
+  inclusoes: { cx: number; cy: number; raio: number; material: string }[];
+}
+export interface MalhaAjustada {
+  nodes: number[][];
+  faces: number[][];
+  elements: number[][];
+  elementsFaces: number[][];
+  correctedFacesIds: number[];
+  supportedFaces: number[];
+  elementMaterials: string[];
+  n_subvolumes: number;
+  fracoes: Record<string, number>;
+  tempo_ms: number;
+}
+
+export function gerarMalhaAjustada(
+  especificacao: EspecificacaoMalhaAjustada,
+  onEtapa?: (etapa: EtapaPython) => void
+): Promise<MalhaAjustada> {
+  const id = ++proximoId;
+  if (!runtimePronto) onEtapa?.('carregando');
+  return new Promise((resolve, reject) => {
+    pendentes.set(id, { resolve, reject, onEtapa });
+    obterWorker().postMessage({ id, tipo: 'malha', especificacao: JSON.stringify(especificacao) });
+  });
+}
+
 // Baixa e inicia o runtime Python em segundo plano. Idempotente: chamadas seguintes
 // devolvem a mesma promessa. Se falhar (ex.: sem internet), a próxima chamada ou a
 // próxima execução tenta de novo.

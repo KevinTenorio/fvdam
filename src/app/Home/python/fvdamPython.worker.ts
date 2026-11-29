@@ -11,10 +11,12 @@ const fontes = import.meta.glob('/python/src/fvdam/*.py', { as: 'raw', eager: tr
   string
 >;
 
-// 'preparar': só carrega o runtime (o app manda ao abrir); 'executar': roda o núcleo
+// 'preparar': só carrega o runtime (o app manda ao abrir); 'executar': roda o núcleo;
+// 'malha': gera a malha ajustada ao contorno (fvdam.web.malha_ajustada) para o modelador
 type Pedido =
   | { id: number; tipo: 'preparar' }
-  | { id: number; tipo: 'executar'; texto: string; formato: 'fvt' | 'json' };
+  | { id: number; tipo: 'executar'; texto: string; formato: 'fvt' | 'json' }
+  | { id: number; tipo: 'malha'; especificacao: string };
 
 // tipos mínimos do Pyodide usados aqui
 interface PyProxy {
@@ -93,6 +95,17 @@ ctx.onmessage = async (ev) => {
 
     ctx.postMessage({ id, tipo: 'etapa', etapa: 'executando' });
     const t1 = performance.now();
+    if (pedido.tipo === 'malha') {
+      const proxyMalha: PyProxy = web.malha_ajustada(pedido.especificacao);
+      const malha = proxyMalha.toJs({ dict_converter: Object.fromEntries });
+      proxyMalha.destroy();
+      ctx.postMessage({
+        id,
+        tipo: 'resultado',
+        resultado: { ...malha, tempo_ms: performance.now() - t1 }
+      });
+      return;
+    }
     const proxy: PyProxy = web.homogeneizar_texto(pedido.texto, pedido.formato);
     const resultado = proxy.toJs({ dict_converter: Object.fromEntries });
     proxy.destroy();

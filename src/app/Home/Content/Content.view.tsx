@@ -9,6 +9,7 @@ import { FvdamCore, PythonRuntimeStatus } from '/src/app/Home/Home.model';
 import { useEffect, useRef, useState } from 'react';
 import materialColor from '/src/commons/materialColor';
 import { unitSuffix } from '/src/commons/units';
+import { orthotropicFromResults } from '/src/app/Home/MeshGenerator/orthotropic';
 
 const CORE_LABELS: Record<FvdamCore, string> = {
   python: 'Python (in browser)',
@@ -56,14 +57,20 @@ function copyText(text: string) {
 function RunControls({
   onExecute,
   pythonStatus,
-  label
+  label,
+  hasOrthotropic
 }: {
   onExecute: (core: FvdamCore) => void;
   pythonStatus: PythonRuntimeStatus;
   label: string;
+  // a célula tem fase ortotrópica: só o núcleo Python resolve
+  hasOrthotropic: boolean;
 }) {
   const { setLoading }: AppContext = useAppContext();
   const [core, setCore] = useState<FvdamCore>('python');
+  useEffect(() => {
+    if (hasOrthotropic) setCore('python');
+  }, [hasOrthotropic]);
   return (
     <div className="fv-run">
       <div className="field">
@@ -76,10 +83,13 @@ function RunControls({
               key={option}
               type="button"
               aria-pressed={core === option}
+              disabled={option === 'typescript' && hasOrthotropic}
               title={
                 option === 'python'
                   ? 'NumPy/SciPy core running in the browser (Pyodide). The first run downloads the Python runtime.'
-                  : 'Original TypeScript core (mathjs). Slow for large meshes.'
+                  : hasOrthotropic
+                  ? 'The TypeScript core reads only isotropic phases.'
+                  : 'Original TypeScript core (mathjs), kept as the legacy reference: isotropic phases only, slow for large meshes, and it reports G12 and G13 swapped.'
               }
               onClick={() => setCore(option)}
             >
@@ -93,7 +103,13 @@ function RunControls({
           </span>
         )}
         {core === 'typescript' && (
-          <span className="fv-status">Runs in a background worker; you can cancel it.</span>
+          <span className="fv-status">
+            Legacy core: G12 and G13 come out swapped. Runs in a background worker; you can cancel
+            it.
+          </span>
+        )}
+        {hasOrthotropic && (
+          <span className="fv-status">The cell has orthotropic phases: Python core only.</span>
         )}
       </div>
       <button
@@ -121,7 +137,8 @@ function ContentView({
   elapsedTime,
   meshData,
   pythonStatus,
-  inputStale
+  inputStale,
+  onUseAsMaterial
 }: IContentViewProps) {
   const { units }: AppContext = useAppContext();
   const len = unitSuffix(units.length);
@@ -159,6 +176,10 @@ function ContentView({
   const restrained = faces.state.filter((face) =>
     face.constraints.some((constraint) => constraint === 1)
   ).length;
+
+  const hasOrthotropic = materials.state.some((material) => material.orthotropic);
+  // número da próxima fase homogeneizada levada ao modelador (só para o nome)
+  const importedCount = useRef(0);
 
   const res = results.state;
   const C = res ? toMatrix(res.Ch) : null;
@@ -290,8 +311,30 @@ function ContentView({
                         {material.label}
                       </span>
                     </td>
-                    <td className="num">{fmtStiffness.format(material.young)}</td>
-                    <td className="num">{fmtRatio.format(material.poisson)}</td>
+                    {material.orthotropic ? (
+                      <>
+                        <td
+                          className="num"
+                          title={
+                            'Orthotropic: ' +
+                            ['E1', 'E2', 'E3', 'ν12', 'ν13', 'ν23', 'G12', 'G13', 'G23']
+                              .map(
+                                (k, i) =>
+                                  `${k} = ${fmtStiffness.format(material.orthotropic?.[i] ?? NaN)}`
+                              )
+                              .join(', ')
+                          }
+                        >
+                          {fmtStiffness.format(material.orthotropic[1])} (E2, ortho)
+                        </td>
+                        <td className="num">{fmtRatio.format(material.orthotropic[5])} (ν23)</td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="num">{fmtStiffness.format(material.young)}</td>
+                        <td className="num">{fmtRatio.format(material.poisson)}</td>
+                      </>
+                    )}
                     <td className="num">{fmtStiffness.format(Math.abs(material.area))}</td>
                     <td className="num">
                       {((Math.abs(material.area) * 100) / totalArea).toFixed(2)}%
@@ -311,6 +354,7 @@ function ContentView({
             onExecute={handleExecuteFvdam}
             pythonStatus={pythonStatus}
             label={res ? 'Run again' : 'Run FVDAM'}
+            hasOrthotropic={hasOrthotropic}
           />
         </section>
       </div>
@@ -425,6 +469,23 @@ function ContentView({
               <dt>Solver time</dt>
               <dd className="mono">{elapsedTime.state.toFixed(0)} ms</dd>
             </dl>
+            {res.core === 'python' && (
+              <button
+                type="button"
+                className="btn btn-block"
+                style={{ marginTop: 'var(--space-3)' }}
+                title="Adds these effective properties to the modeler as an orthotropic material, to use in the next homogenization step."
+                onClick={() => {
+                  importedCount.current += 1;
+                  onUseAsMaterial({
+                    label: `Homogenized phase ${importedCount.current}`,
+                    orthotropic: orthotropicFromResults(res)
+                  });
+                }}
+              >
+                Use as orthotropic material
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-block"

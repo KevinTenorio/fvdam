@@ -14,9 +14,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { gerarMalha, cancelarGeracaoMalha, GeracaoCancelada } from './meshGeneratorClient';
 import { AppContext } from '../../App.model';
 import { TemplateModel } from './templates';
-import { buildInclusions, emptySetup, IInclusionSetup } from './inclusions';
+import { buildInclusions, emptySetup, IInclusionSetup, radiusOf } from './inclusions';
+import { gerarMalhaAjustada } from '../python/fvdamPython';
 import { typing } from './typing';
 import { regionLocator } from './regionIndex';
+import { orthotropicFvtLine, validateOrthotropic } from './orthotropic';
+import generateUuid from '/src/commons/generateUuid';
+import generateColor from '/src/commons/generateColor';
 
 const AUTOSAVE_KEY = 'fvdam.autosave';
 const HISTORY_LIMIT = 100;
@@ -36,6 +40,7 @@ function readAutosave(): IAutosave | null {
 
 function MeshGeneratorController({
   page,
+  importMaterial,
   handleFileRead,
   solve,
   onSolveStale
@@ -74,6 +79,8 @@ function MeshGeneratorController({
   const [meshVersion, setMeshVersion] = useState(0);
   // inclusões circulares (definição editável; as regiões geradas ficam em `regions`)
   const [inclusionSetup, setInclusionSetup] = useState<IInclusionSetup>(emptySetup);
+  // malha ajustada ao contorno: material de cada subvolume (null = malha das regiões)
+  const [elementMaterials, setElementMaterials] = useState<string[] | null>(null);
 
   // Assinatura das entradas que definem a malha. Se mudar depois de gerar a malha,
   // a malha fica desatualizada e não pode ser enviada à FVDAM sem regerar.
@@ -91,7 +98,12 @@ function MeshGeneratorController({
       periodicity.horizontal,
       periodicity.vertical
     ]);
-  const currentSignature = signatureOf(regions);
+  // malha ajustada: vem das inclusões (não das regiões)
+  const fittedSignature = (setup: IInclusionSetup) =>
+    JSON.stringify(['fitted', unitCellWidth, unitCellHeight, setup]);
+  const currentSignature = elementMaterials
+    ? fittedSignature(inclusionSetup)
+    : signatureOf(regions);
   // modelo aberto de arquivo: a malha dele vale para as entradas carregadas
   useEffect(() => {
     if (meshSignature === LOADED) setMeshSignature(currentSignature);
@@ -113,6 +125,7 @@ function MeshGeneratorController({
       setElementsFaces(meshData.elementsFaces);
       setCorrectedFacesIds(meshData.correctedFacesIds);
       setRegions(meshData.regions);
+      setElementMaterials(meshData.elementMaterials ?? null);
       setMaterials(meshData.materials);
       setUnitCellWidth(meshData.unitCellWidth);
       setUnitCellHeight(meshData.unitCellHeight);
@@ -129,6 +142,7 @@ function MeshGeneratorController({
       setElementsFaces([]);
       setCorrectedFacesIds([]);
       setRegions([]);
+      setElementMaterials(null);
       setMaterials([]);
       setUnitCellWidth(null);
       setUnitCellHeight(null);
@@ -161,6 +175,12 @@ function MeshGeneratorController({
   // Inclusões → regiões (substitui todas as regiões atuais; Ctrl+Z desfaz)
   function generateInclusions() {
     if (unitCellWidth === null || unitCellHeight === null) return;
+    if (inclusionSetup.method === 'fitted') {
+      generateFittedMesh();
+      return;
+    }
+    // regiões novas: a malha volta a ser a das regiões (a ajustada, se houver, fica desatualizada)
+    setElementMaterials(null);
     const result = buildInclusions(inclusionSetup, unitCellWidth, unitCellHeight, periodicity);
     if (result.errors.length > 0) {
       setError(result.errors.join(' '));
@@ -192,8 +212,75 @@ function MeshGeneratorController({
   // Geração da malha num Web Worker (meshAlgorithm.ts): a interface não trava e dá para cancelar.
   // O algoritmo é o mesmo de antes; aqui só se aplica o resultado ao estado.
   const GENERATING = 'Generating mesh...';
+  // Malha ajustada ao contorno (método "fitted" das inclusões): gerada pelo pacote Python
+  // (fvdam.ajustada) no mesmo worker do núcleo. Substitui as regiões e a malha; o material
+  // vai com cada subvolume.
+  const GENERATING_FITTED = 'Generating the fitted mesh (Python)...';
+  async function generateFittedMesh() {
+    if (unitCellWidth === null || unitCellHeight === null) return;
+    const setup = inclusionSetup;
+    setLoading(GENERATING_FITTED);
+    try {
+      const mesh = await gerarMalhaAjustada({
+        largura: unitCellWidth,
+        altura: unitCellHeight,
+        n: setup.n ?? 16,
+        idsMateriais: materials.map((m) => m.id),
+        materialFora: setup.matrixMaterialId,
+        inclusoes: setup.inclusions.map((inc) => ({
+          cx: inc.cx ?? 0,
+          cy: inc.cy ?? 0,
+          raio: radiusOf(inc, unitCellWidth, unitCellHeight),
+          material: inc.materialId
+        }))
+      });
+      setMeshVersion((v) => v + 1);
+      setRegions([]);
+      setElementMaterials(mesh.elementMaterials);
+      setNodes(mesh.nodes);
+      setFaces(mesh.faces);
+      setElements(mesh.elements);
+      setSupportedFaces(mesh.supportedFaces);
+      setElementsFaces(mesh.elementsFaces);
+      setCorrectedFacesIds(mesh.correctedFacesIds);
+      setMeshSignature(fittedSignature(setup));
+      setStuffToShow({ ...stuffToShow, elements: true });
+      const fractions = materials
+        .filter((m) => (mesh.fracoes[m.id] ?? 0) > 0)
+        .map((m) => `${m.label} ${(100 * mesh.fracoes[m.id]).toFixed(2)}%`)
+        .join(', ');
+      log(
+        'ok',
+        `Fitted mesh: ${mesh.n_subvolumes} subvolumes (${fractions}) in ${Math.round(
+          mesh.tempo_ms
+        )} ms.`
+      );
+      const outside = mesh.nodes.some(
+        ([x, y]) =>
+          x < -1e-9 * unitCellWidth ||
+          y < -1e-9 * unitCellHeight ||
+          x > unitCellWidth * (1 + 1e-9) ||
+          y > unitCellHeight * (1 + 1e-9)
+      );
+      if (outside)
+        log(
+          'info',
+          'Part of the fitted mesh is drawn past the cell edge (an inclusion crosses a periodic boundary); the cell is still periodic.'
+        );
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLoading(GENERATING_FITTED, false);
+    }
+  }
+
   async function generateMesh() {
     if (unitCellWidth === null || unitCellHeight === null) return null;
+    if (elementMaterials) {
+      // malha ajustada: regera a partir das inclusões
+      await generateFittedMesh();
+      return null;
+    }
     const input = {
       unitCellWidth,
       unitCellHeight,
@@ -247,6 +334,7 @@ function MeshGeneratorController({
     setUnitCellHeight(model.unitCellHeight);
     setMaterials(model.materials);
     setRegions(model.regions);
+    setElementMaterials(null);
     setSupportType(model.supportType);
     setPeriodicity(model.periodicity);
     setDivisionsByRegion(model.divisionsByRegion);
@@ -277,9 +365,15 @@ function MeshGeneratorController({
   // Validação das entradas. Os bloqueios impedem gerar um .fvt inválido
   // (antes o app gerava material 0 ou quebrava ao enviar sem modelo).
   const validation = useMemo(() => {
-    const materialErrors: Record<string, { young?: string; poisson?: string }> = {};
+    const materialErrors: Record<string, Record<string, string>> = {};
+    const known = new Set(materials.map((m) => m.id));
     materials.forEach((material) => {
-      const errors: { young?: string; poisson?: string } = {};
+      if (material.orthotropic) {
+        const errors = validateOrthotropic(material.orthotropic);
+        if (Object.keys(errors).length > 0) materialErrors[material.id] = errors;
+        return;
+      }
+      const errors: Record<string, string> = {};
       if (material.young === null || material.young === undefined || !(material.young > 0)) {
         errors.young = 'Young must be greater than 0.';
       }
@@ -301,7 +395,11 @@ function MeshGeneratorController({
     // subvolumes fora de qualquer região (mesmo critério do generateFvtFile)
     let uncovered = 0;
     const regionAt = regionLocator(regions);
-    elements.forEach((element) => {
+    // malha ajustada: o material vem de cada subvolume, não das regiões
+    const fittedMissing = elementMaterials
+      ? elementMaterials.filter((id) => !known.has(id)).length
+      : 0;
+    (elementMaterials ? [] : elements).forEach((element) => {
       if (!nodes[element[0]] || !nodes[element[2]]) return;
       const cx =
         (nodes[element[0]][0] +
@@ -324,22 +422,48 @@ function MeshGeneratorController({
     if (Object.keys(materialErrors).length > 0) blockers.push('Fix the material properties.');
     if (Object.keys(regionErrors).length > 0) blockers.push('Every region needs a material.');
     if (uncovered > 0) blockers.push(`${uncovered} subvolume(s) are not inside any region.`);
+    if (fittedMissing > 0)
+      blockers.push(
+        `${fittedMissing} subvolume(s) of the fitted mesh use a deleted material: generate the mesh again.`
+      );
     if (elements.length > 0 && supportedFaces.length === 0)
       blockers.push('Choose a support (Central, Border or Edges).');
     return { materialErrors, regionErrors, blockers };
-  }, [materials, regions, elements, nodes, supportedFaces, meshStale]);
+  }, [materials, regions, elements, nodes, supportedFaces, meshStale, elementMaterials]);
 
   // ---------- o que foi enviado à FVDAM ----------
   // assinatura de tudo o que entra no .fvt; se mudar depois do envio, a entrada da FVDAM fica desatualizada
   const inputSignature = JSON.stringify([
     currentSignature,
     meshVersion,
-    materials.map((m) => [m.id, m.label, m.young, m.poisson]),
+    materials.map((m) => [m.id, m.label, m.young, m.poisson, m.orthotropic ?? null]),
     supportedFaces
   ]);
   const [sentSignature, setSentSignature] = useState<string | null>(null);
   const solveStale = solve.loaded && sentSignature !== null && sentSignature !== inputSignature;
   useEffect(() => onSolveStale(solveStale), [solveStale]);
+
+  // fase ortotrópica vinda de uma homogeneização (botão na tela de resultados):
+  // entra no fim da lista de materiais, e o usuário volta ao modelador para usá-la
+  useEffect(() => {
+    const incoming = importMaterial.state;
+    if (!incoming) return;
+    importMaterial.set(null);
+    setMaterials((current) => [
+      ...current,
+      {
+        id: generateUuid(),
+        label: incoming.label,
+        color: generateColor(),
+        young: null,
+        poisson: null,
+        orthotropic: { ...incoming.orthotropic },
+        collapsed: false
+      }
+    ]);
+    page.set('mesh');
+    log('info', `Added "${incoming.label}" as an orthotropic material.`);
+  }, [importMaterial.state]);
   // .fvt aberto direto: não veio deste editor
   useEffect(() => {
     if (!solve.loaded) setSentSignature(null);
@@ -370,7 +494,8 @@ function MeshGeneratorController({
       minElemSize,
       meshSignature,
       meshVersion,
-      inclusionSetup
+      inclusionSetup,
+      elementMaterials
     }),
     [
       unitCellWidth,
@@ -390,7 +515,8 @@ function MeshGeneratorController({
       minElemSize,
       meshSignature,
       meshVersion,
-      inclusionSetup
+      inclusionSetup,
+      elementMaterials
     ]
   );
   const history = useRef({
@@ -459,6 +585,7 @@ function MeshGeneratorController({
     setMeshSignature(s.meshSignature);
     setMeshVersion(s.meshVersion);
     setInclusionSetup(s.inclusionSetup ?? emptySetup());
+    setElementMaterials(s.elementMaterials ?? null);
   }
   const undo = useCallback(() => {
     const h = history.current;
@@ -514,6 +641,7 @@ function MeshGeneratorController({
               supportedFaces: [],
               elementsFaces: [],
               correctedFacesIds: [],
+              elementMaterials: null,
               meshSignature: null
             },
             true
@@ -589,12 +717,31 @@ function MeshGeneratorController({
       const material = materials[i - 1];
       lines.push(i.toString() + '\t' + "'" + material.label + "'");
     }
-    lines.push('');
-    lines.push('%MATERIAL.ISOTROPIC');
-    lines.push(materials.length.toString());
-    for (let i = 1; i < materials.length + 1; i++) {
-      const material = materials[i - 1];
-      lines.push(i.toString() + '\t' + String(material.young) + '\t' + String(material.poisson));
+    // Sem fase ortotrópica, a saída é a de sempre. Com alguma, as isotrópicas vão para
+    // %MATERIAL.ISOTROPIC e as ortotrópicas para %MATERIAL.ORTHOTROPIC, cada uma com o
+    // número da sua posição na lista (o mesmo formato do gerar_fvt do núcleo Python).
+    const isotropicIds: number[] = [];
+    const orthotropicIds: number[] = [];
+    materials.forEach((material, index) =>
+      (material.orthotropic ? orthotropicIds : isotropicIds).push(index + 1)
+    );
+    if (isotropicIds.length > 0 || orthotropicIds.length === 0) {
+      lines.push('');
+      lines.push('%MATERIAL.ISOTROPIC');
+      lines.push(isotropicIds.length.toString());
+      for (const i of isotropicIds) {
+        const material = materials[i - 1];
+        lines.push(i.toString() + '\t' + String(material.young) + '\t' + String(material.poisson));
+      }
+    }
+    if (orthotropicIds.length > 0) {
+      lines.push('');
+      lines.push('%MATERIAL.ORTHOTROPIC');
+      lines.push(orthotropicIds.length.toString());
+      for (const i of orthotropicIds) {
+        const orthotropic = materials[i - 1].orthotropic;
+        if (orthotropic) lines.push(orthotropicFvtLine(i, orthotropic));
+      }
     }
 
     // Write elements
@@ -625,8 +772,11 @@ function MeshGeneratorController({
           4
       ];
       // primeira região que contém o centro (mesmo critério do find de antes, com índice)
-      const region = regionAt(elementCenter[0], elementCenter[1]);
-      const materialNumber = (region ? materialIndex.get(region.materialId) ?? -1 : -1) + 1;
+      // malha ajustada: material do próprio subvolume; senão, o da região que contém o centro
+      const region = elementMaterials ? null : regionAt(elementCenter[0], elementCenter[1]);
+      const materialId = elementMaterials ? elementMaterials[i - 1] : region?.materialId;
+      const materialNumber =
+        (materialId !== undefined ? materialIndex.get(materialId) ?? -1 : -1) + 1;
       lines.push(
         i.toString() +
           '\t' +
@@ -733,7 +883,9 @@ function MeshGeneratorController({
       supportType: supportType,
       periodicity: periodicity,
       // só quando há inclusões definidas; o núcleo Python e os scripts de regressão ignoram
-      ...(inclusionSetup.inclusions.length > 0 ? { inclusions: inclusionSetup } : {})
+      ...(inclusionSetup.inclusions.length > 0 ? { inclusions: inclusionSetup } : {}),
+      // malha ajustada: material de cada subvolume (o gerar_fvt do Python também lê)
+      ...(elementMaterials ? { elementMaterials } : {})
     };
     ownMeshData.current = data;
     setMeshData(data);
@@ -823,6 +975,7 @@ function MeshGeneratorController({
       page={page}
       inclusionSetup={{ state: inclusionSetup, set: setInclusionSetup }}
       generateInclusions={generateInclusions}
+      elementMaterials={elementMaterials}
       meshStale={meshStale}
       validation={validation}
       sendToFvdam={sendToFvdam}
