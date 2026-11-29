@@ -369,7 +369,7 @@ function MeshGeneratorView({
         : supportedFaces.state.length === 0
         ? 'no restrained face'
         : `${supportedFaces.state.length} restrained · periodic ${
-            [periodicity.state.horizontal && 'x₁', periodicity.state.vertical && 'x₂']
+            [periodicity.state.horizontal && 'x₂', periodicity.state.vertical && 'x₃']
               .filter(Boolean)
               .join(', ') || 'none'
           }`,
@@ -1173,7 +1173,7 @@ function MeshGeneratorView({
                     })
                   }
                 />
-                Horizontal (x₁)
+                Horizontal (x₂)
               </label>
               <label className="check">
                 <input
@@ -1184,7 +1184,7 @@ function MeshGeneratorView({
                     periodicity.set({ ...periodicity.state, vertical: !periodicity.state.vertical })
                   }
                 />
-                Vertical (x₂)
+                Vertical (x₃)
               </label>
             </fieldset>
             <div className="mg-support-info">

@@ -411,7 +411,7 @@ export const CELL_TEMPLATES: CellTemplate[] = [
     id: 'nfrcm',
     label: 'NFRCM-reinforced wall',
     description:
-      'Masonry core with an NFRCM layer on each face: mortar, textile, mortar. Periodic along the wall (x₁) only.',
+      'Masonry core with an NFRCM layer on each face: mortar, textile, mortar. Periodic along the wall (x₂) only.',
     params: [
       { key: 'W', label: 'Cell width', kind: 'length', default: 270, min: 0, strict: true },
       { key: 'tw', label: 'Masonry thickness', kind: 'length', default: 250, min: 0, strict: true },

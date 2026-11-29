@@ -1,5 +1,6 @@
 // Viewport da célula unitária em SVG (fase 3 da A40).
-// - Eixos x₁ para a direita e x₂ para cima (antes o desenho tinha y para baixo).
+// - Eixos da FVDAM: célula no plano x₂–x₃ (x₂ para a direita, x₃ para cima) e x₁, a direção
+//   contínua, saindo do plano (antes o desenho tinha y para baixo).
 // - Geometria e malha num grupo com a transformação do modelo: o traçado da malha é um
 //   único <path> calculado uma vez por malha; zoom e pan só mudam a transformação.
 // - Rótulos (ids de subvolume, nós e faces) em coordenadas de tela, com nível de detalhe:
@@ -991,19 +992,33 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
         {hasCell && (
           <>
-            <svg className="mg-axes" width="64" height="64" viewBox="0 0 64 64" aria-hidden="true">
-              <path d="M12 52H52M12 52V12" stroke="#c9d0da" strokeWidth="1.5" fill="none" />
-              <path d="M52 52l-6-3.5v7z M12 12l-3.5 6h7z" fill="#c9d0da" />
-              <text x="54" y="46" className="mg-axes-label">
-                x₁
-              </text>
-              <text x="18" y="12" className="mg-axes-label">
+            <svg
+              className="mg-axes"
+              width="72"
+              height="72"
+              viewBox="0 0 72 72"
+              role="img"
+              aria-label="Axes: x₂ to the right, x₃ up, x₁ out of the plane"
+            >
+              <title>x₂ to the right, x₃ up, x₁ out of the plane (continuous direction)</title>
+              <path d="M24 52H60M24 52V14" stroke="#c9d0da" strokeWidth="1.5" fill="none" />
+              <path d="M60 52l-6-3.5v7z M24 14l-3.5 6h7z" fill="#c9d0da" />
+              {/* x₁ saindo do plano: círculo com ponto (ponta da seta vindo para o leitor) */}
+              <circle cx="24" cy="52" r="6" fill="#1e2329" stroke="#c9d0da" strokeWidth="1.5" />
+              <circle cx="24" cy="52" r="1.8" fill="#c9d0da" />
+              <text x="62" y="46" className="mg-axes-label">
                 x₂
+              </text>
+              <text x="30" y="16" className="mg-axes-label">
+                x₃
+              </text>
+              <text x="4" y="68" className="mg-axes-label">
+                x₁
               </text>
             </svg>
             <div className="mg-readout mono" aria-live="off">
               {pointerModel
-                ? `x₁ ${fmt(pointerModel.x, step)}   x₂ ${fmt(pointerModel.y, step)}${unitLabel}`
+                ? `x₂ ${fmt(pointerModel.x, step)}   x₃ ${fmt(pointerModel.y, step)}${unitLabel}`
                 : `${fmt(W, step)} × ${fmt(H, step)}${unitLabel}`}
               {draftInfo && <span className="mg-readout-draft"> · {draftInfo}</span>}
               {tool === 'supports' && hoverFace !== null && (
