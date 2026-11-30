@@ -1,7 +1,7 @@
-var x=`"""FVDAM 2D homogenization (Python port of the TypeScript core in ../src/app/Home)."""
+var C=`"""FVDAM 2D homogenization (Python port of the TypeScript core in ../src/app/Home)."""
 
 __version__ = "0.1.0.dev0"
-`,C=`"""Uso: python -m fvdam <malha.json|malha.fvt> [--saida resultado.json] [--faces-repetidas ts|somar]"""
+`,x=`"""Uso: python -m fvdam <malha.json|malha.fvt> [--saida resultado.json] [--faces-repetidas ts|somar]"""
 
 import argparse
 import json
@@ -990,16 +990,18 @@ ordem de operações por subvolume. Muda a implementação:\r
 \r
 Convenção de eixos (a mesma do núcleo TypeScript): a célula está no plano x2–x3 e x1 é a\r
 direção contínua. Em notação de Voigt, a ordem é [11, 22, 33, 23, 13, 12]. A geometria\r
-dos subvolumes usa y3 com o sentido trocado (y = -y do arquivo), como o núcleo\r
-TypeScript; por isso A4, A6, A7 (Gattu et al., 2008, eqs. 10-12), as normais e as\r
-áreas com sinal saem com o sinal oposto ao do artigo. As frações volumétricas não mudam.\r
+dos subvolumes usa y3 com o sentido trocado (y3 = -y do arquivo), como o núcleo\r
+TypeScript. Com isso, as malhas do gerador do app e a malha ajustada seguem a numeração\r
+anti-horária do artigo, e A4, A6, A7 (Gattu et al., 2008, eqs. 10-12), as normais e as\r
+áreas com sinal saem como no artigo; malhas numeradas no sentido oposto dão esses termos\r
+com o sinal trocado. As frações volumétricas não mudam.\r
 \r
 O espelhamento é desfeito nas entradas e saídas: a C de cada fase entra como R C R e o\r
 C* e as matrizes de concentração saem como R C* R e R A R, com R = diag(1, 1, 1, -1, -1, 1)\r
 (troca o sinal dos termos com um índice 3 a mais, 23 e 13). Assim o C* é o da célula como\r
 está no arquivo, com y3 para cima. Em célula simétrica em relação a x2 nada muda; em\r
 célula sem essa simetria (camadas ou inclusões inclinadas) os acoplamentos C1123, C2223,\r
-C3323 e C1213 saíam com o sinal trocado antes desta correção (verificação da A06).\r
+C3323 e C1213 saíam com o sinal trocado antes desta correção.\r
 \r
 Fases ortotrópicas: cada fase entra com sua C 6x6 (ver material.py), desde que\r
 ortotrópica com eixos alinhados aos da célula (Gattu et al., 2008, eq. 26). Para isso,\r
@@ -1154,7 +1156,7 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "somar", detalhe: int | No
                   duas vezes (célula com um subvolume de largura e periodicidade), só a\r
                   última contribuição dele àquela face entra na montagem (a atribuição\r
                   com índices repetidos do mathjs sobrescreve em vez de somar). Errado:\r
-                  num laminado de uma coluna, C44 sai até 290% acima do exato (A06).\r
+                  num laminado de uma coluna, C44 sai até 290% acima do exato.\r
                   Mantido só para reproduzir resultados antigos.\r
     """\r
     if faces_repetidas not in ("ts", "somar"):\r
@@ -1564,5 +1566,5 @@ def versoes() -> dict:\r
         "scipy": scipy.__version__,\r
         "plataforma": sys.platform,\r
     }\r
-`;const c="314.0.8",d=`https://cdn.jsdelivr.net/pyodide/v${c}/full/`,t="/home/pyodide",A=Object.assign({"/python/src/fvdam/__init__.py":x,"/python/src/fvdam/__main__.py":C,"/python/src/fvdam/ajustada.py":y,"/python/src/fvdam/malha.py":b,"/python/src/fvdam/material.py":I,"/python/src/fvdam/nucleo.py":E,"/python/src/fvdam/web.py":O}),o=self;let i=null,v=!1,m=0,f=!1;async function k(){const{loadPyodide:a}=await import(`${d}pyodide.mjs`),r=await a({indexURL:d});await r.loadPackage(["numpy","scipy"]),r.FS.mkdirTree(`${t}/fvdam`);for(const[n,e]of Object.entries(A))r.FS.writeFile(`${t}/fvdam/${n.split("/").pop()}`,e);return r.runPython(`import sys
+`;const c="314.0.8",d=`https://cdn.jsdelivr.net/pyodide/v${c}/full/`,t="/home/pyodide",A=Object.assign({"/python/src/fvdam/__init__.py":C,"/python/src/fvdam/__main__.py":x,"/python/src/fvdam/ajustada.py":y,"/python/src/fvdam/malha.py":b,"/python/src/fvdam/material.py":I,"/python/src/fvdam/nucleo.py":E,"/python/src/fvdam/web.py":O}),o=self;let i=null,v=!1,m=0,f=!1;async function k(){const{loadPyodide:a}=await import(`${d}pyodide.mjs`),r=await a({indexURL:d});await r.loadPackage(["numpy","scipy"]),r.FS.mkdirTree(`${t}/fvdam`);for(const[n,e]of Object.entries(A))r.FS.writeFile(`${t}/fvdam/${n.split("/").pop()}`,e);return r.runPython(`import sys
 if "${t}" not in sys.path: sys.path.insert(0, "${t}")`),{web:r.pyimport("fvdam.web")}}function _(){if(i===null){const a=performance.now();i=k().then(r=>(v=!0,m=performance.now()-a,r)).catch(r=>{throw i=null,new Error(`Could not load Python (Pyodide ${c}) from ${d}. Check the internet connection or use the TypeScript core. Details: ${r}`)})}return i}const h=a=>a instanceof Error?a.message:String(a);o.onmessage=async a=>{const r=a.data,{id:n}=r;if(r.tipo==="preparar"){try{await _(),o.postMessage({id:n,tipo:"pronto",tempo_carga_ms:m})}catch(e){o.postMessage({id:n,tipo:"erro",erro:h(e)})}return}try{v||o.postMessage({id:n,tipo:"etapa",etapa:"carregando"});const{web:e}=await _();o.postMessage({id:n,tipo:"etapa",etapa:"executando"});const u=performance.now();if(r.tipo==="malha"){const s=e.malha_ajustada(r.especificacao),l=s.toJs({dict_converter:Object.fromEntries});s.destroy(),o.postMessage({id:n,tipo:"resultado",resultado:{...l,tempo_ms:performance.now()-u}});return}if(r.tipo==="passos"){const s=e.passo_a_passo_texto(r.texto,r.subvolume),l=s.toJs({dict_converter:Object.fromEntries});s.destroy(),o.postMessage({id:n,tipo:"resultado",resultado:l});return}const p=e.homogeneizar_texto(r.texto,r.formato),g=p.toJs({dict_converter:Object.fromEntries});p.destroy(),o.postMessage({id:n,tipo:"resultado",resultado:{...g,tempo_total_ms:performance.now()-u,tempo_carga_ms:f?0:m,pyodide:c}}),f=!0}catch(e){o.postMessage({id:n,tipo:"erro",erro:h(e)})}};
