@@ -875,7 +875,7 @@ def ler(caminho: str | Path) -> Malha:\r
     if p.suffix.lower() == ".fvt":\r
         return ler_fvt(p)\r
     raise ValueError(f"Extensão não suportada: {p.suffix}")\r
-`,E=`"""Leis constitutivas das fases: matriz de rigidez C 6x6 em notação de Voigt.\r
+`,I=`"""Leis constitutivas das fases: matriz de rigidez C 6x6 em notação de Voigt.\r
 \r
 Ordem de Voigt (a mesma do resto do pacote): [11, 22, 33, 23, 13, 12], com\r
 deformações de cisalhamento de engenharia (γ = 2ε). x1 é a direção contínua e a\r
@@ -970,7 +970,7 @@ def verificar_ortotropia_alinhada(C, rotulo: str = "", rtol: float = 1e-10) -> n
     if np.linalg.eigvalsh(C).min() <= 0:\r
         raise ValueError(f"Matriz de rigidez{nome} não é positiva definida.")\r
     return C\r
-`,I=`"""Núcleo FVDAM 2D (teoria de volumes finitos paramétrica, subvolumes quadrilaterais).\r
+`,E=`"""Núcleo FVDAM 2D (teoria de volumes finitos paramétrica, subvolumes quadrilaterais).\r
 \r
 Tradução do núcleo TypeScript (src/app/Home: calcConsts, getElements/calcDB,\r
 calcPhiTheta, calcStiffness, calcConc, homogenize), com a mesma formulação e a mesma\r
@@ -980,21 +980,26 @@ ordem de operações por subvolume. Muda a implementação:\r
 - a rigidez global é montada esparsa (SciPy) e fatorada uma vez por problema\r
   (no plano e antiplano), servindo aos 4 + 2 casos de deformação média.\r
 \r
-Convenção de eixos (a mesma do código antigo): a célula está no plano x2–x3 e x1 é a\r
-direção contínua. Em notação de Voigt, a ordem é [11, 22, 33, 23, 13, 12].\r
+Convenção de eixos (a mesma do núcleo TypeScript): a célula está no plano x2–x3 e x1 é a\r
+direção contínua. Em notação de Voigt, a ordem é [11, 22, 33, 23, 13, 12]. A geometria\r
+dos subvolumes usa y3 com o sentido trocado (y = -y do arquivo), como o núcleo\r
+TypeScript; por isso A4, A6, A7 (Gattu et al., 2008, eqs. 10-12), as normais e as\r
+áreas com sinal saem com o sinal oposto ao do artigo. As frações volumétricas não mudam.\r
 \r
-Fases ortotrópicas (A05): cada fase entra com sua C 6x6 (ver material.py), desde que\r
+Fases ortotrópicas: cada fase entra com sua C 6x6 (ver material.py), desde que\r
 ortotrópica com eixos alinhados aos da célula (Gattu et al., 2008, eq. 26). Para isso,\r
 duas diferenças em relação ao código TypeScript, inócuas ou de rótulo para fases\r
 isotrópicas:\r
 \r
 1. \`phiIn[0,0]\` usa C2323 (cisalhamento no plano) no termo em ∂²u2/∂y3², como na\r
-   formulação; o código antigo usava C1313, igual a C2323 só em material isotrópico.\r
+   formulação (eq. 16; o Apêndice do artigo imprime C55 nesse termo); o núcleo TypeScript\r
+   usa C1313, igual a C2323 só em material isotrópico.\r
 2. No problema antiplano, a derivada de u1 em y2 é γ12 (Voigt 5) e em y3 é γ13\r
-   (Voigt 4). O código antigo gravava as duas trocadas nas linhas e colunas de\r
+   (Voigt 4). O núcleo TypeScript grava as duas trocadas nas linhas e colunas de\r
    concentração, de modo que C*[4,4] saía com o valor de G12 e C*[5,5] com o de G13\r
-   (G12 e G13 trocados nas propriedades). Para fases isotrópicas, o C* novo é o antigo\r
-   com as linhas e colunas 4 e 5 permutadas; com fases ortotrópicas, o antigo mistura\r
+   (G12 e G13 trocados nas propriedades). Para fases isotrópicas, o C* deste núcleo é o\r
+   do TypeScript com as linhas e colunas 4 e 5 permutadas; com fases ortotrópicas, o\r
+   TypeScript mistura\r
    C1313 e C1212 e não tem conserto por permutação.\r
 """\r
 \r
@@ -1061,6 +1066,7 @@ class Resultado:\r
     n_faces: int\r
     tempo_s: float\r
     concentracao: np.ndarray  # (ne, 6, 6) matrizes de concentração por subvolume\r
+    detalhe: dict | None = None  # passo a passo de um subvolume (ver \`homogeneizar(detalhe=q)\`)\r
 \r
 \r
 def constantes_engenharia(C: np.ndarray) -> dict:\r
@@ -1109,8 +1115,14 @@ def _montar_vetor(LM, fe, n, manter):\r
     return out\r
 \r
 \r
-def homogeneizar(malha: Malha, faces_repetidas: str = "ts") -> Resultado:\r
+def homogeneizar(malha: Malha, faces_repetidas: str = "ts", detalhe: int | None = None) -> Resultado:\r
     """Calcula C* da célula unitária.\r
+\r
+    detalhe:\r
+        None (padrão) — só o resultado.\r
+        q (índice base 0 de um subvolume) — guarda também os valores intermediários\r
+        desse subvolume e os dados globais da solução em \`Resultado.detalhe\` (passo a\r
+        passo da formulação; ver \`_detalhar\`). Não muda nenhuma conta.\r
 \r
     faces_repetidas:\r
         "ts"    — reproduz o código TypeScript: se um subvolume cita a mesma face duas\r
@@ -1124,6 +1136,8 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts") -> Resultado:\r
     t0 = time.perf_counter()\r
 \r
     ne = malha.n_subvolumes\r
+    if detalhe is not None and not 0 <= detalhe < ne:\r
+        raise ValueError(f"subvolume {detalhe} fora da malha (0 a {ne - 1})")\r
     nf = malha.n_faces\r
 \r
     # ---- materiais por subvolume\r
@@ -1300,6 +1314,18 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts") -> Resultado:\r
     Cstar = np.einsum("e,eij,ejk->ik", area / area_total, C, Conc)\r
 \r
     tempo = time.perf_counter() - t0\r
+    det = None\r
+    if detalhe is not None:\r
+        q = detalhe\r
+        det = _detalhar(\r
+            q=q, malha=malha, C=C, xy=xy, y=y, a=(a1[q], a3[q], a4[q], a6[q], a7[q]), JInv=JInv[q],\r
+            area=area, L=L[q], nx=nx[q], ny=ny[q], phiIn=phiIn[q], thetaIn=thetaIn[q],\r
+            phiOut=phiOut[q], thetaOut=thetaOut[q], CInRed=CInRed[q], C55=C55[q], C44=C44[q],\r
+            BbIn=BbIn[q], BbOut=BbOut[q], AbIn=AbIn[q], AbOut=AbOut[q], KeIn=KeIn[q], KeOut=KeOut[q],\r
+            t0In=t0In[q], t0Out=t0Out[q], F=F[q], uIn=uIn[q], uOut=uOut[q], W=W[q], W1=W1[q],\r
+            Conc=Conc, KgIn=KgIn, KgOut=KgOut, livresIn=livresIn, livresOut=livresOut,\r
+            Cstar=Cstar,\r
+        )\r
     return Resultado(\r
         C=Cstar,\r
         propriedades=constantes_engenharia(Cstar),\r
@@ -1307,7 +1333,94 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts") -> Resultado:\r
         n_faces=nf,\r
         tempo_s=tempo,\r
         concentracao=Conc,\r
+        detalhe=det,\r
     )\r
+\r
+\r
+def _esparsidade(K, celulas: int = 160) -> dict:\r
+    """Posições não nulas de K agrupadas numa grade celulas x celulas (para desenhar)."""\r
+    n = K.shape[0]\r
+    B = min(celulas, n)\r
+    coo = K.tocoo()\r
+    ij = np.unique(np.stack([coo.row * B // n, coo.col * B // n], axis=1), axis=0)\r
+    return {"n": int(n), "B": int(B), "celulas": ij}\r
+\r
+\r
+def _contribuicao_por_fase(C, Conc, peso, mat, nmat) -> np.ndarray:\r
+    """(nmat, 6): diagonal de sum_k v(k) C(k) A(k) somada só nos subvolumes de cada fase."""\r
+    termo = peso[:, None] * np.einsum("eij,eji->ei", C, Conc)\r
+    out = np.zeros((nmat, 6))\r
+    np.add.at(out, mat, termo)\r
+    return out\r
+\r
+\r
+def _detalhar(*, q, malha, C, xy, y, a, JInv, area, L, nx, ny, phiIn, thetaIn, phiOut, thetaOut,\r
+              CInRed, C55, C44, BbIn, BbOut, AbIn, AbOut, KeIn, KeOut, t0In, t0Out, F, uIn, uOut,\r
+              W, W1, Conc, KgIn, KgOut, livresIn, livresOut, Cstar) -> dict:\r
+    """Valores intermediários para o passo a passo da formulação (Gattu et al., 2008).\r
+\r
+    Tudo como o núcleo calcula, inclusive o y3 espelhado (\`y = -y_arquivo\`): por isso\r
+    A4, A6, A7 e a área podem sair com o sinal trocado em relação ao artigo. Matrizes\r
+    de rigidez na notação de Voigt do núcleo [11, 22, 33, 23, 13, 12]. Índices de\r
+    subvolume e de face devolvidos em base 1, como no .fvt.\r
+    """\r
+    a1, a3, a4, a6, a7 = (float(v) for v in a)\r
+    ne = len(area)\r
+    area_total = float(area.sum())\r
+    mat = malha.elem_material\r
+    fr = np.zeros(len(malha.materiais))\r
+    np.add.at(fr, mat, area / area_total)\r
+    rotulo = lambda k: (getattr(malha.materiais[k], "rotulo", "") or f"Material {k + 1}")  # noqa: E731\r
+    return {\r
+        "q": q + 1,\r
+        "material": int(mat[q]),\r
+        "rotulo": rotulo(int(mat[q])),\r
+        "materiais": [\r
+            {"rotulo": rotulo(k), "C": malha.materiais[k].rigidez(), "fracao": float(fr[k])}\r
+            for k in range(len(malha.materiais))\r
+        ],\r
+        # geometria (calcDB)\r
+        "vertices": xy[q],  # (4, 2) como no arquivo: y2, y3\r
+        "vertices_nucleo": np.stack([xy[q, :, 0], y[q]], axis=1),  # y3 espelhado\r
+        "A1": a1, "A3": a3, "A4": a4, "A6": a6, "A7": a7,\r
+        "Jinv": JInv,\r
+        "area": float(area[q]),\r
+        "area_total": area_total,\r
+        "peso": float(area[q] / area_total),\r
+        "L": L, "n2": nx, "n3": ny,\r
+        "faces": F + 1,\r
+        # material\r
+        "C": C[q], "Cin": CInRed, "Cout": np.array([[C55, 0.0], [0.0, C44]]),\r
+        # Φ, Θ, B̄, Ā, K (calcPhiTheta, calcLocal)\r
+        "Phi_in": phiIn, "Theta_in": thetaIn, "Phi_out": float(phiOut), "Theta_out": thetaOut,\r
+        "Bbar_in": BbIn, "Bbar_out": BbOut, "Abar_in": AbIn, "Abar_out": AbOut,\r
+        "K_in": KeIn, "K_out": KeOut,\r
+        # forças dos casos de deformação (calcForces): t̂ = NCε̄ + Kû\r
+        "NC_in": t0In, "NC_out": t0Out,\r
+        # montagem e solução (calcDof, calcConc)\r
+        "global": {\r
+            "n_subvolumes": ne,\r
+            "n_faces": int(malha.n_faces),\r
+            "gl_in": int(KgIn.shape[0]), "gl_out": int(KgOut.shape[0]),\r
+            "livres_in": int(len(livresIn)), "livres_out": int(len(livresOut)),\r
+            "nnz_in": int(KgIn.nnz), "nnz_out": int(KgOut.nnz),\r
+        },\r
+        "u_in": uIn, "u_out": uOut, "W_in": W, "W_out": W1,\r
+        # concentração e homogeneização (calcConc, homogenize)\r
+        "A": Conc[q],\r
+        "CA": C[q] @ Conc[q],\r
+        "A_diag": np.diagonal(Conc, axis1=1, axis2=2),  # (ne, 6): todos os subvolumes\r
+        "areas": area,\r
+        "materiais_sv": mat,\r
+        # figuras: polígonos de todos os subvolumes (coordenadas do arquivo), padrão de\r
+        # esparsidade da matriz global no plano (em grade) e contribuição de cada fase\r
+        # para a diagonal de C* (soma da eq. 36 por fase)\r
+        "poligonos": xy,\r
+        "esparsidade": _esparsidade(KgIn),\r
+        "contrib_fases": _contribuicao_por_fase(C, Conc, area / area_total, mat, len(malha.materiais)),\r
+        "Cstar": Cstar,\r
+        "Sstar": np.linalg.inv(Cstar),\r
+    }\r
 `,O=`"""Ponto de entrada para rodar o núcleo fora do disco (ex.: no navegador, via Pyodide).\r
 \r
 Recebe a malha como texto e devolve só tipos simples (dict, list, float, int, str),\r
@@ -1351,6 +1464,42 @@ def homogeneizar_texto(texto: str, formato: str = "fvt", faces_repetidas: str = 
     }\r
 \r
 \r
+def _simples(x):\r
+    """numpy → tipos simples (listas, float, int), recursivo."""\r
+    if isinstance(x, dict):\r
+        return {k: _simples(v) for k, v in x.items()}\r
+    if isinstance(x, (list, tuple)):\r
+        return [_simples(v) for v in x]\r
+    if isinstance(x, np.ndarray):\r
+        return x.tolist()\r
+    if isinstance(x, np.integer):\r
+        return int(x)\r
+    if isinstance(x, np.floating):\r
+        return float(x)\r
+    return x\r
+\r
+\r
+def passo_a_passo_texto(texto: str, subvolume: int = 1, formato: str = "fvt", faces_repetidas: str = "ts") -> dict:\r
+    """Valores intermediários da formulação para o passo a passo do app.\r
+\r
+    subvolume: número do subvolume em foco, base 1 (como no .fvt). Devolve o dict de\r
+    \`Resultado.detalhe\` (ver \`nucleo._detalhar\`) em tipos simples, mais o tempo.\r
+    """\r
+    malha = _ler(texto, formato)\r
+    res = homogeneizar(malha, faces_repetidas=faces_repetidas, detalhe=int(subvolume) - 1)\r
+    saida = _simples(res.detalhe)\r
+    saida["tempo_s"] = float(res.tempo_s)\r
+    return saida\r
+\r
+\r
+def _ler(texto: str, formato: str):\r
+    if formato == "fvt":\r
+        return ler_fvt_texto(texto)\r
+    if formato == "json":\r
+        return ler_fvt_texto(gerar_fvt(json.loads(texto)))\r
+    raise ValueError("formato deve ser 'fvt' ou 'json'")\r
+\r
+\r
 def malha_ajustada(especificacao: str) -> dict:\r
     """Malha ajustada ao contorno para o modelador do app (método "fitted" das inclusões).\r
 \r
@@ -1384,5 +1533,5 @@ def versoes() -> dict:\r
         "scipy": scipy.__version__,\r
         "plataforma": sys.platform,\r
     }\r
-`;const d="314.0.8",t=`https://cdn.jsdelivr.net/pyodide/v${d}/full/`,s="/home/pyodide",A=Object.assign({"/python/src/fvdam/__init__.py":x,"/python/src/fvdam/__main__.py":C,"/python/src/fvdam/ajustada.py":y,"/python/src/fvdam/malha.py":b,"/python/src/fvdam/material.py":E,"/python/src/fvdam/nucleo.py":I,"/python/src/fvdam/web.py":O}),o=self;let i=null,h=!1,l=0,u=!1;async function M(){const{loadPyodide:n}=await import(`${t}pyodide.mjs`),r=await n({indexURL:t});await r.loadPackage(["numpy","scipy"]),r.FS.mkdirTree(`${s}/fvdam`);for(const[a,e]of Object.entries(A))r.FS.writeFile(`${s}/fvdam/${a.split("/").pop()}`,e);return r.runPython(`import sys
-if "${s}" not in sys.path: sys.path.insert(0, "${s}")`),{web:r.pyimport("fvdam.web")}}function f(){if(i===null){const n=performance.now();i=M().then(r=>(h=!0,l=performance.now()-n,r)).catch(r=>{throw i=null,new Error(`Could not load Python (Pyodide ${d}) from ${t}. Check the internet connection or use the TypeScript core. Details: ${r}`)})}return i}const _=n=>n instanceof Error?n.message:String(n);o.onmessage=async n=>{const r=n.data,{id:a}=r;if(r.tipo==="preparar"){try{await f(),o.postMessage({id:a,tipo:"pronto",tempo_carga_ms:l})}catch(e){o.postMessage({id:a,tipo:"erro",erro:_(e)})}return}try{h||o.postMessage({id:a,tipo:"etapa",etapa:"carregando"});const{web:e}=await f();o.postMessage({id:a,tipo:"etapa",etapa:"executando"});const m=performance.now();if(r.tipo==="malha"){const p=e.malha_ajustada(r.especificacao),g=p.toJs({dict_converter:Object.fromEntries});p.destroy(),o.postMessage({id:a,tipo:"resultado",resultado:{...g,tempo_ms:performance.now()-m}});return}const c=e.homogeneizar_texto(r.texto,r.formato),v=c.toJs({dict_converter:Object.fromEntries});c.destroy(),o.postMessage({id:a,tipo:"resultado",resultado:{...v,tempo_total_ms:performance.now()-m,tempo_carga_ms:u?0:l,pyodide:d}}),u=!0}catch(e){o.postMessage({id:a,tipo:"erro",erro:_(e)})}};
+`;const c="314.0.8",d=`https://cdn.jsdelivr.net/pyodide/v${c}/full/`,t="/home/pyodide",A=Object.assign({"/python/src/fvdam/__init__.py":x,"/python/src/fvdam/__main__.py":C,"/python/src/fvdam/ajustada.py":y,"/python/src/fvdam/malha.py":b,"/python/src/fvdam/material.py":I,"/python/src/fvdam/nucleo.py":E,"/python/src/fvdam/web.py":O}),o=self;let i=null,v=!1,m=0,f=!1;async function k(){const{loadPyodide:a}=await import(`${d}pyodide.mjs`),r=await a({indexURL:d});await r.loadPackage(["numpy","scipy"]),r.FS.mkdirTree(`${t}/fvdam`);for(const[n,e]of Object.entries(A))r.FS.writeFile(`${t}/fvdam/${n.split("/").pop()}`,e);return r.runPython(`import sys
+if "${t}" not in sys.path: sys.path.insert(0, "${t}")`),{web:r.pyimport("fvdam.web")}}function _(){if(i===null){const a=performance.now();i=k().then(r=>(v=!0,m=performance.now()-a,r)).catch(r=>{throw i=null,new Error(`Could not load Python (Pyodide ${c}) from ${d}. Check the internet connection or use the TypeScript core. Details: ${r}`)})}return i}const h=a=>a instanceof Error?a.message:String(a);o.onmessage=async a=>{const r=a.data,{id:n}=r;if(r.tipo==="preparar"){try{await _(),o.postMessage({id:n,tipo:"pronto",tempo_carga_ms:m})}catch(e){o.postMessage({id:n,tipo:"erro",erro:h(e)})}return}try{v||o.postMessage({id:n,tipo:"etapa",etapa:"carregando"});const{web:e}=await _();o.postMessage({id:n,tipo:"etapa",etapa:"executando"});const u=performance.now();if(r.tipo==="malha"){const s=e.malha_ajustada(r.especificacao),l=s.toJs({dict_converter:Object.fromEntries});s.destroy(),o.postMessage({id:n,tipo:"resultado",resultado:{...l,tempo_ms:performance.now()-u}});return}if(r.tipo==="passos"){const s=e.passo_a_passo_texto(r.texto,r.subvolume),l=s.toJs({dict_converter:Object.fromEntries});s.destroy(),o.postMessage({id:n,tipo:"resultado",resultado:l});return}const p=e.homogeneizar_texto(r.texto,r.formato),g=p.toJs({dict_converter:Object.fromEntries});p.destroy(),o.postMessage({id:n,tipo:"resultado",resultado:{...g,tempo_total_ms:performance.now()-u,tempo_carga_ms:f?0:m,pyodide:c}}),f=!0}catch(e){o.postMessage({id:n,tipo:"erro",erro:h(e)})}};
