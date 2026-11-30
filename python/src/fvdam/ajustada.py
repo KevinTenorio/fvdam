@@ -220,7 +220,11 @@ def montar(ladrilhos, largura: float, altura: float, materiais: list[Material], 
     for j, e in enumerate(elems):
         for q in range(4):
             a, b = (kx[e[q]], ky[e[q]]), (kx[e[(q + 1) % 4]], ky[e[(q + 1) % 4]])
-            chave = (a, b) if a < b else (b, a)
+            # o ponto médio dobrado desfaz a ambiguidade de uma borda com só 2 subvolumes
+            # (as duas metades dobram para as mesmas extremidades, mas não para o mesmo meio)
+            pm = 0.5 * (xy[e[q]] + xy[e[(q + 1) % 4]])
+            meio = (int(dobra(pm[0], W)), int(dobra(pm[1], H)))
+            chave = ((a, b) if a < b else (b, a)) + (meio,)
             ef[j, q] = faces.setdefault(chave, len(faces))
             usos[chave] = usos.get(chave, 0) + 1
     soltas = sum(1 for u in usos.values() if u != 2)

@@ -1,13 +1,18 @@
-"""Regressão contra o núcleo TypeScript.
+"""Regressão do núcleo Python e do tradutor .json -> .fvt.
 
-Para cada resultado em casos/regressao/referencia_ts/, roda o núcleo Python na mesma
-malha (.json do gerador ou, se não houver, .fvt) e compara C*.
+1. C* e propriedades de cada malha de casos/regressao/ contra a referência do próprio
+   núcleo Python (casos/regressao/referencia_python/, gerada por
+   scripts/regressao/gerar_referencia_python.py). Uma falha aqui é uma mudança de
+   resultado que precisa ser explicada antes de regenerar a referência.
+2. O .fvt gerado de cada .json é byte a byte o do gerador do app (o modelador continua
+   sendo o do app TypeScript).
 
-O núcleo Python corrige a troca de γ12 e γ13 do código TS no problema
-antiplano (ver o docstring de nucleo.py). Como todas as malhas de regressão têm fases
-isotrópicas, o C* correto é o do TS com as linhas e colunas 4 e 5 (Voigt 13 e 12)
-permutadas, e G12 e G13 trocam de lugar. A comparação aplica essa permutação à
-referência; o resto continua exato.
+O núcleo TypeScript antigo não é mais referência (decisão de 2026-11-29). Quando a
+referência Python foi criada, ela coincidia com a do TypeScript (referencia_ts/, com as
+linhas e colunas 13 e 12 permutadas, ver nucleo.py) a menos de 1e-6 em 36 das 38 malhas;
+as duas diferenças são correções da A06: `frcm_alvenaria_2mm` (face repetida no mesmo
+subvolume, agora somada: até 0,65% em C*) e `alvenaria_6` (acoplamento C2223 de 0,55,
+resíduo da malha, com o sinal do espelhamento de y3 corrigido).
 """
 
 import hashlib
@@ -21,14 +26,8 @@ from fvdam.malha import gerar_fvt, ler
 from fvdam.nucleo import homogeneizar
 
 REG = Path(__file__).resolve().parents[1] / "casos" / "regressao"
-REFS = sorted((REG / "referencia_ts").glob("*.json"))
-TOL = 1e-6  # diferença relativa máxima em C*
-_P = [0, 1, 2, 3, 5, 4]  # permuta Voigt 13 ↔ 12
-_TROCA = {"G12": "G13", "G13": "G12"}
-
-
-def _C_ts_corrigida(Ch) -> np.ndarray:
-    return np.array(Ch)[np.ix_(_P, _P)]
+REFS = sorted((REG / "referencia_python").glob("*.json"))
+TOL = 1e-9  # diferença relativa máxima em C*
 
 
 def _entrada(nome: str) -> Path:
@@ -36,24 +35,22 @@ def _entrada(nome: str) -> Path:
     return j if j.exists() else REG / "malhas_fvt" / f"{nome}.fvt"
 
 
+def test_ha_referencia_para_todas_as_malhas():
+    entradas = {p.stem for p in (REG / "malhas_json").glob("*.json")} | {p.stem for p in (REG / "malhas_fvt").glob("*.fvt")}
+    assert {r.stem for r in REFS} == entradas
+
+
 @pytest.mark.parametrize("ref", REFS, ids=[r.stem for r in REFS])
-def test_C_igual_ao_typescript(ref):
+def test_C_e_propriedades_iguais_a_referencia(ref):
     dados = json.loads(ref.read_text(encoding="utf-8"))
-    C_ts = _C_ts_corrigida(dados["Ch"])
     res = homogeneizar(ler(_entrada(ref.stem)))
     assert res.n_subvolumes == dados["n_subvolumes"]
     assert res.n_faces == dados["n_faces"]
-    erro = np.abs(res.C - C_ts).max() / np.abs(C_ts).max()
+    C_ref = np.array(dados["C"])
+    erro = np.abs(res.C - C_ref).max() / np.abs(C_ref).max()
     assert erro < TOL, f"{ref.stem}: diferença relativa {erro:.2e}"
-
-
-@pytest.mark.parametrize("ref", REFS, ids=[r.stem for r in REFS])
-def test_propriedades_iguais_ao_typescript(ref):
-    dados = json.loads(ref.read_text(encoding="utf-8"))
-    res = homogeneizar(ler(_entrada(ref.stem)))
     for k, v in dados["propriedades"].items():
-        k_novo = _TROCA.get(k, k)
-        assert res.propriedades[k_novo] == pytest.approx(v, rel=TOL, abs=1e-9), k
+        assert res.propriedades[k] == pytest.approx(v, rel=TOL, abs=1e-9), k
 
 
 def _hashes_ts():

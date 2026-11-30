@@ -12,7 +12,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="fvdam", description="Homogeneização FVDAM 2D de uma célula unitária.")
     ap.add_argument("malha", type=Path, help="projeto do gerador (.json) ou arquivo .fvt")
     ap.add_argument("--saida", type=Path, help="grava C* e as propriedades em JSON")
-    ap.add_argument("--faces-repetidas", choices=("ts", "somar"), default="ts")
+    ap.add_argument("--faces-repetidas", choices=("somar", "ts"), default="somar")
     args = ap.parse_args()
 
     res = homogeneizar(ler(args.malha), faces_repetidas=args.faces_repetidas)

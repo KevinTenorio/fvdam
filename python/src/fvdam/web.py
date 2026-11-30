@@ -18,7 +18,7 @@ from .malha import gerar_fvt, ler_fvt_texto
 from .nucleo import homogeneizar
 
 
-def homogeneizar_texto(texto: str, formato: str = "fvt", faces_repetidas: str = "ts") -> dict:
+def homogeneizar_texto(texto: str, formato: str = "fvt", faces_repetidas: str = "somar") -> dict:
     """Homogeneíza uma célula dada como texto de `.fvt` ou de `.json` do gerador.
 
     Devolve um dict com C* (6×6, Voigt 11, 22, 33, 23, 13, 12), as constantes de
@@ -56,7 +56,7 @@ def _simples(x):
     return x
 
 
-def passo_a_passo_texto(texto: str, subvolume: int = 1, formato: str = "fvt", faces_repetidas: str = "ts") -> dict:
+def passo_a_passo_texto(texto: str, subvolume: int = 1, formato: str = "fvt", faces_repetidas: str = "somar") -> dict:
     """Valores intermediários da formulação para o passo a passo do app.
 
     subvolume: número do subvolume em foco, base 1 (como no .fvt). Devolve o dict de

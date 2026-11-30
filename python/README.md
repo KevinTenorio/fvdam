@@ -2,7 +2,7 @@
 
 Homogeneização FVDAM 2D (Finite-Volume Direct Averaging Micromechanics) de células unitárias com subvolumes quadrilaterais e número qualquer de fases **isotrópicas ou ortotrópicas** (eixos alinhados aos da célula), com álgebra esparsa (NumPy/SciPy).
 
-Nasceu como tradução do núcleo TypeScript da raiz do repositório (`src/app/Home`), com a mesma formulação. O app TypeScript continua sendo o gerador de malhas (`.json`/`.fvt`) e a referência de regressão. Duas correções em relação ao TS estão descritas em [Diferenças em relação ao núcleo TypeScript](#diferenças-em-relação-ao-núcleo-typescript).
+Nasceu como tradução do núcleo TypeScript da raiz do repositório (`src/app/Home`), com a mesma formulação. O app TypeScript continua sendo o gerador de malhas (`.json`/`.fvt`); o núcleo TypeScript não é mais mantido nem usado como referência. As correções em relação a ele estão em [Diferenças em relação ao núcleo TypeScript](#diferenças-em-relação-ao-núcleo-typescript), e a verificação contra soluções exatas e casos publicados, em [Verificação](#verificação).
 
 ## Uso
 
@@ -90,7 +90,25 @@ celula_quadrada(1.0, [(0.437, 0), (0.4407, 1)], 2, [fibra, interfase, matriz], n
 ## Diferenças em relação ao núcleo TypeScript
 
 1. **`phiIn[0,0]`:** o termo em ∂²u2/∂y3² usa C2323 (cisalhamento no plano), como na formulação; o TS usava C1313. Para fases isotrópicas os dois são iguais e o resultado não muda.
-2. **G12 e G13 trocados no TS.** No problema antiplano, a derivada de u1 em y2 é γ12 (Voigt 12) e em y3 é γ13 (Voigt 13). O TS grava as duas nas posições trocadas da matriz de concentração; por isso o C* do TS tem em [13,13] o valor que é de G12 e vice-versa. Confirmado num laminado periódico de duas fases isotrópicas com camadas normais a y2: o TS devolve G12 = limite de Voigt e G13 = limite de Reuss, quando o exato é o contrário. Para fases isotrópicas, o C* do Python é o do TS com linhas e colunas 13 e 12 permutadas (os testes de regressão comparam assim); para fases ortotrópicas, o TS mistura C1313 e C1212 e o resultado não tem conserto por permutação.
+2. **G12 e G13 trocados no TS.** No problema antiplano, a derivada de u1 em y2 é γ12 (Voigt 12) e em y3 é γ13 (Voigt 13). O TS grava as duas nas posições trocadas da matriz de concentração; por isso o C* do TS tem em [13,13] o valor que é de G12 e vice-versa. Confirmado num laminado periódico de duas fases isotrópicas com camadas normais a y2: o TS devolve G12 = limite de Voigt e G13 = limite de Reuss, quando o exato é o contrário. Para fases isotrópicas, o C* do Python é o do TS com linhas e colunas 13 e 12 permutadas; para fases ortotrópicas, o TS mistura C1313 e C1212 e o resultado não tem conserto por permutação.
+3. **Faces repetidas somadas.** Numa célula com um subvolume de largura (ou de altura) e periodicidade, a face esquerda e a direita do subvolume são a mesma. O TS sobrescrevia a contribuição em vez de somar; num laminado de uma coluna, C44 saía até 290% acima do exato. O padrão agora é `faces_repetidas="somar"`; `"ts"` reproduz o comportamento antigo.
+4. **Espelhamento de y3 desfeito.** Como o TS, o núcleo calcula a geometria com y3 trocado de sinal (`y = -y` do arquivo). Antes, isso fazia o C* ser o da célula espelhada: em células sem simetria em relação a x2 (camadas inclinadas, por exemplo), os acoplamentos C1123, C2223, C3323 e C1213 saíam com o sinal trocado. Agora a C das fases entra como R C R e o C* e as concentrações saem como R C* R e R A R, R = diag(1, 1, 1, -1, -1, 1): o resultado é o da célula como está no arquivo, com y3 para cima, nas duas orientações de numeração dos subvolumes.
+
+## Verificação
+
+`tests/test_verificacao.py` (soluções exatas em `tests/solucoes_exatas.py`), com as opções padrão (uma face presa, faces repetidas somadas):
+
+| Caso | Resultado |
+|---|---|
+| Laminado de duas fases isotrópicas e ortotrópicas, camadas normais a y2 e a y3, razão de rigidez 1 a 100 | exato (1e-15) |
+| Laminado inclinado (±45°, ±26,6°), nas duas orientações de numeração | exato, com os acoplamentos no sinal certo |
+| Fases com o mesmo G (Hill, 1963), fibra em malha ajustada | converge; G* = G exato em qualquer malha |
+| Tabuleiro no antiplano, G* = √(G1G2) (Keller, 1964) | converge por baixo, devagar (cantos singulares); extrapolação de Richardson a 0,5% |
+| Alvenaria *running bond* de Almeida & Lourenço (2019) / Mistler et al. (2007) | 0,03% do MSG e do MEF em estado plano generalizado |
+| Fibra circular de Drago & Pindera (2007), Vf = 0,35 | ≤ 0,2% do MEF periódico |
+| Laminado de uma coluna (face repetida) e independência da face presa | exatos |
+
+**Apoio.** Com periodicidade nas duas direções, basta prender uma face (só tira o corpo rígido); o resultado não depende de qual. Prender mais faces (como os apoios *edges* e *border* do gerador) restringe a solução e afasta o C* do periódico. Sem periodicidade numa direção, as faces dessa borda ficam livres e as constantes que envolvem a direção normal a ela passam a depender do apoio escolhido.
 
 ## Estrutura
 
@@ -101,15 +119,17 @@ celula_quadrada(1.0, [(0.437, 0), (0.4407, 1)], 2, [fibra, interfase, matriz], n
 | `src/fvdam/material.py` | Rigidez das fases: isotrópica, ortotrópica (E1..G23) e verificação de C 6x6 ortotrópica alinhada |
 | `src/fvdam/nucleo.py` | Núcleo: geometria, matrizes locais, montagem esparsa, 6 casos de deformação, concentração, C* e constantes de engenharia |
 | `src/fvdam/web.py` | `homogeneizar_texto` e `malha_ajustada`: entrada e saída só com texto e tipos simples (usada pelo app no navegador) |
-| `tests/test_regressao.py` | C* e propriedades contra o núcleo TypeScript (38 malhas, com a permutação 13 ↔ 12 descrita acima) e `.fvt` gerado byte a byte igual ao do gerador TS (35 `.json`) |
+| `tests/test_regressao.py` | C* e propriedades contra a referência do próprio núcleo Python (38 malhas, `casos/regressao/referencia_python/`) e `.fvt` gerado byte a byte igual ao do gerador TS (35 `.json`) |
+| `tests/test_verificacao.py` | Verificação contra soluções exatas e casos publicados (ver [Verificação](#verificação)) |
 | `tests/test_ajustada.py` | Malha ajustada: célula homogênea, frações, translação, `.fvt`, casos 1 e 2 de Sertse et al. (2017) |
 | `scripts/e2e/malha_ajustada.py` | Teste de ponta a ponta do modelador com a malha ajustada (Playwright; Pyodide trocado por `fakepyodide.mjs`, que repassa as chamadas ao pacote) |
 | `scripts/sertse2017/` | Reprodução dos casos 1 e 2 de Sertse et al. (2017), em escada e ajustada; `.fvt` em `casos/sertse2017/` |
 | `tests/test_ortotropia.py` | Fases ortotrópicas: leitura, recusa de fase girada, célula homogênea devolve a própria C, laminado ortotrópico igual à solução exata nas duas direções, G12 e G13 nos lugares certos |
 | `tests/test_nucleo.py` | Testes independentes do TS: material homogêneo, limites de Voigt e Reuss, constantes de material isotrópico |
 | `tests/test_web.py` | `homogeneizar_texto` igual à leitura de arquivo |
-| `casos/regressao/` | Malhas e referência do núcleo TS (ver o README dali) |
-| `scripts/regressao_ts/` | Scripts que geram a referência com o núcleo TS |
+| `casos/regressao/` | Malhas, referência do núcleo Python e a referência histórica do núcleo TS (ver o README dali) |
+| `scripts/regressao/gerar_referencia_python.py` | Regenera a referência do núcleo Python |
+| `scripts/regressao_ts/` | Scripts que geraram a referência histórica com o núcleo TS |
 | `scripts/benchmark.py` | Tempo Python × TypeScript; grava `resultados/benchmark.csv` |
 | `scripts/pyodide/regressao_pyodide.mjs` | Regressão das 38 malhas rodando o núcleo dentro do Pyodide (Node) |
 
@@ -127,11 +147,11 @@ npm install
 node regressao_pyodide.mjs <pasta>/pyodide/ ../..
 ```
 
-Nas 38 malhas, a maior diferença relativa em C* contra o TypeScript também é da ordem de 1e-13. Com 576 subvolumes, o núcleo leva cerca de 0,1 s no navegador.
+Nas 38 malhas, a maior diferença relativa em C* contra a referência do Python nativo é da ordem de 1e-13. Com 576 subvolumes, o núcleo leva cerca de 0,1 s no navegador.
 
 ## Regressão e tempo
 
-Nas 38 malhas de regressão, a maior diferença relativa em C* contra o TypeScript (permutado) é da ordem de 1e-13 (critério: 1e-6). Com 1600 subvolumes, o núcleo Python leva menos de 0,1 s, contra 12 a 33 min do TypeScript (aceleração de 10⁴ vezes). Tabela completa: `python scripts/benchmark.py`.
+Quando a referência Python foi criada, ela coincidia com a do TypeScript (permutada) a menos de 1e-6 em 36 das 38 malhas; as duas diferenças são as correções 3 e 4 acima (`frcm_alvenaria_2mm`, face repetida; `alvenaria_6`, acoplamento residual de malha com o sinal corrigido). Com 1600 subvolumes, o núcleo Python leva menos de 0,1 s, contra 12 a 33 min do TypeScript (aceleração de 10⁴ vezes). Tabela completa: `python scripts/benchmark.py`.
 
 O tempo do Python inclui a geometria dos subvolumes; o do TypeScript não (lá ela é feita na leitura do arquivo). A comparação favorece o TypeScript.
 

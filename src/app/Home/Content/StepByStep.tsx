@@ -309,9 +309,17 @@ const s = {
   Nk: S('Nk', 'N_k'),
   sigbar: S('sigbar', '\\bar{\\boldsymbol{\\sigma}}'),
   Cstar: S('Cstar', '\\mathbf{C}^*'),
+  CstarCore: S('CstarCore', '\\mathbf{C}^*_{\\mathrm{core}}'),
+  Rm: S('Rm', '\\mathbf{R}'),
   Sstar: S('Sstar', '\\mathbf{S}^*')
 };
 const A = (i: number) => S('Acoef', `A_${i}`);
+
+// o espelhamento muda algum termo de C*? (só os acoplamentos com um índice 3 trocam de sinal)
+function mirrorChanges(C: number[][], Ccore: number[][]) {
+  const escala = Math.max(...C.flat().map(Math.abs));
+  return C.some((linha, i) => linha.some((x, j) => Math.abs(x - Ccore[i][j]) > 1e-9 * escala));
+}
 const A7 = S('A7', 'A_7');
 const yv = (j: number, p: number | string) => S('yp', `y_${j}^{(${p})}`);
 const W_ = (mn: string) => S('W', `W_{i(${mn})}`);
@@ -646,7 +654,8 @@ export default function StepByStep({
               <p className="sbs-note">
                 The core measures y₃ in the opposite direction (y₃ → −y₃), so A₄, A₆, A₇, the face
                 normals and the signed area have the opposite sign to those in the paper. The volume
-                fractions v⁽ᵏ⁾ are not affected.
+                fractions v⁽ᵏ⁾ are not affected. Steps 3 to 9 work in this mirrored cell; the
+                effective stiffness is mapped back to the cell as drawn at the end of step 9.
               </p>
             </Out>
           </Cell>
@@ -974,7 +983,18 @@ export default function StepByStep({
           <Cell
             n={9}
             title="Homogenized stiffness"
-            symbols={['sigbar', 'sigbark', 'v', 'Nk', 'Cstar', 'epsbar', 'C', 'Abb']}
+            symbols={[
+              'sigbar',
+              'sigbark',
+              'v',
+              'Nk',
+              'Cstar',
+              'epsbar',
+              'C',
+              'Abb',
+              'CstarCore',
+              'Rm'
+            ]}
             source={<Source paper="Eqs. (34)–(36)" code={[['nucleo.py', 'homogenize']]} />}
           >
             <p>
@@ -989,7 +1009,14 @@ export default function StepByStep({
               )},\\qquad ${s.sigbar}=${s.Cstar}\\,${s.epsbar}`}
               n="34–35"
             />
-            <Eq tex={`${s.Cstar}=\\sum_{k=1}^{${s.Nk}} ${s.v}\\,${s.C}\\,${s.Abb}`} n="36" />
+            <Eq tex={`${s.CstarCore}=\\sum_{k=1}^{${s.Nk}} ${s.v}\\,${s.C}\\,${s.Abb}`} n="36" />
+            <p>
+              The sum is taken in the mirrored cell used by the core (y₃ → −y₃). Mirroring the
+              result back gives the stiffness of the cell as drawn, with y₃ pointing up:
+            </p>
+            <Eq
+              tex={`${s.Cstar}=${s.Rm}\\,${s.CstarCore}\\,${s.Rm},\\qquad ${s.Rm}=\\mathrm{diag}(1,1,1,-1,-1,1)`}
+            />
             <Out>
               <ContributionBars
                 contrib={d.contrib_fases}
@@ -1002,7 +1029,13 @@ export default function StepByStep({
                   `\\mathbb{A}^{(${d.q})}`
                 )} = ${texMatrix(d.CA.map((r) => r.map((x) => x * d.peso)))}`}
               />
+              <Value tex={`${s.CstarCore} = ${texMatrix(d.Cstar_nucleo)}`} />
               <Value tex={`${s.Cstar} = ${texMatrix(d.Cstar)}`} />
+              <p className="sbs-muted">
+                {mirrorChanges(d.Cstar, d.Cstar_nucleo)
+                  ? 'The coupling terms with a single index 3 (C₁₁₂₃, C₂₂₂₃, C₃₃₂₃, C₁₂₁₃) change sign: the cell is not symmetric about the y₂ axis.'
+                  : 'Nothing changes here: the cell is symmetric about the y₂ axis, so the terms that flip sign are zero.'}
+              </p>
             </Out>
           </Cell>
 

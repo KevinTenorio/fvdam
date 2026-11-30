@@ -14,6 +14,13 @@ dos subvolumes usa y3 com o sentido trocado (y = -y do arquivo), como o núcleo
 TypeScript; por isso A4, A6, A7 (Gattu et al., 2008, eqs. 10-12), as normais e as
 áreas com sinal saem com o sinal oposto ao do artigo. As frações volumétricas não mudam.
 
+O espelhamento é desfeito nas entradas e saídas: a C de cada fase entra como R C R e o
+C* e as matrizes de concentração saem como R C* R e R A R, com R = diag(1, 1, 1, -1, -1, 1)
+(troca o sinal dos termos com um índice 3 a mais, 23 e 13). Assim o C* é o da célula como
+está no arquivo, com y3 para cima. Em célula simétrica em relação a x2 nada muda; em
+célula sem essa simetria (camadas ou inclusões inclinadas) os acoplamentos C1123, C2223,
+C3323 e C1213 saíam com o sinal trocado antes desta correção (verificação da A06).
+
 Fases ortotrópicas: cada fase entra com sua C 6x6 (ver material.py), desde que
 ortotrópica com eixos alinhados aos da célula (Gattu et al., 2008, eq. 26). Para isso,
 duas diferenças em relação ao código TypeScript, inócuas ou de rótulo para fases
@@ -44,6 +51,15 @@ from .malha import Malha
 from .material import rigidez_isotropica  # noqa: F401  (reexportada; antes era definida aqui)
 
 # ------------------------------------------------------------------ constantes (calcConsts)
+
+# Espelhamento de y3 (ver o docstring): R = diag(1, 1, 1, -1, -1, 1) em Voigt [11, 22, 33, 23, 13, 12].
+R_ESPELHO = np.diag([1.0, 1.0, 1.0, -1.0, -1.0, 1.0])
+
+
+def _espelhar(M: np.ndarray) -> np.ndarray:
+    """R M R para uma matriz 6x6 ou um lote (..., 6, 6)."""
+    r = np.diagonal(R_ESPELHO)
+    return M * r[..., :, None] * r[..., None, :]
 
 
 def _blocos(*linhas):
@@ -143,7 +159,7 @@ def _montar_vetor(LM, fe, n, manter):
     return out
 
 
-def homogeneizar(malha: Malha, faces_repetidas: str = "ts", detalhe: int | None = None) -> Resultado:
+def homogeneizar(malha: Malha, faces_repetidas: str = "somar", detalhe: int | None = None) -> Resultado:
     """Calcula C* da célula unitária.
 
     detalhe:
@@ -153,11 +169,13 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts", detalhe: int | None 
         passo da formulação; ver `_detalhar`). Não muda nenhuma conta.
 
     faces_repetidas:
-        "ts"    — reproduz o código TypeScript: se um subvolume cita a mesma face duas
-                  vezes (célula com um subvolume de largura e periodicidade), só a
+        "somar" (padrão) — soma todas as contribuições (montagem usual de elementos).
+        "ts"    — reproduz o código TypeScript antigo: se um subvolume cita a mesma face
+                  duas vezes (célula com um subvolume de largura e periodicidade), só a
                   última contribuição dele àquela face entra na montagem (a atribuição
-                  com índices repetidos do mathjs sobrescreve em vez de somar).
-        "somar" — soma todas as contribuições (montagem usual de elementos).
+                  com índices repetidos do mathjs sobrescreve em vez de somar). Errado:
+                  num laminado de uma coluna, C44 sai até 290% acima do exato (A06).
+                  Mantido só para reproduzir resultados antigos.
     """
     if faces_repetidas not in ("ts", "somar"):
         raise ValueError("faces_repetidas deve ser 'ts' ou 'somar'")
@@ -170,7 +188,7 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts", detalhe: int | None 
 
     # ---- materiais por subvolume
     Cmat = np.array([m.rigidez() for m in malha.materiais])
-    C = Cmat[malha.elem_material]  # (ne, 6, 6)
+    C = _espelhar(Cmat[malha.elem_material])  # (ne, 6, 6), no referencial espelhado do núcleo
 
     # ---- geometria (calcDB): y com sinal trocado
     xy = malha.nos_xy[malha.elem_nos]  # (ne, 4, 2)
@@ -339,7 +357,8 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts", detalhe: int | None 
 
     # ---- homogenize: média ponderada pela área
     area_total = area.sum()
-    Cstar = np.einsum("e,eij,ejk->ik", area / area_total, C, Conc)
+    Cstar_nucleo = np.einsum("e,eij,ejk->ik", area / area_total, C, Conc)
+    Cstar = _espelhar(Cstar_nucleo)  # de volta ao referencial do arquivo (y3 para cima)
 
     tempo = time.perf_counter() - t0
     det = None
@@ -352,7 +371,7 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts", detalhe: int | None 
             BbIn=BbIn[q], BbOut=BbOut[q], AbIn=AbIn[q], AbOut=AbOut[q], KeIn=KeIn[q], KeOut=KeOut[q],
             t0In=t0In[q], t0Out=t0Out[q], F=F[q], uIn=uIn[q], uOut=uOut[q], W=W[q], W1=W1[q],
             Conc=Conc, KgIn=KgIn, KgOut=KgOut, livresIn=livresIn, livresOut=livresOut,
-            Cstar=Cstar,
+            Cstar=Cstar, Cstar_nucleo=Cstar_nucleo,
         )
     return Resultado(
         C=Cstar,
@@ -360,7 +379,7 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts", detalhe: int | None 
         n_subvolumes=ne,
         n_faces=nf,
         tempo_s=tempo,
-        concentracao=Conc,
+        concentracao=_espelhar(Conc),
         detalhe=det,
     )
 
@@ -384,11 +403,14 @@ def _contribuicao_por_fase(C, Conc, peso, mat, nmat) -> np.ndarray:
 
 def _detalhar(*, q, malha, C, xy, y, a, JInv, area, L, nx, ny, phiIn, thetaIn, phiOut, thetaOut,
               CInRed, C55, C44, BbIn, BbOut, AbIn, AbOut, KeIn, KeOut, t0In, t0Out, F, uIn, uOut,
-              W, W1, Conc, KgIn, KgOut, livresIn, livresOut, Cstar) -> dict:
+              W, W1, Conc, KgIn, KgOut, livresIn, livresOut, Cstar, Cstar_nucleo) -> dict:
     """Valores intermediários para o passo a passo da formulação (Gattu et al., 2008).
 
     Tudo como o núcleo calcula, inclusive o y3 espelhado (`y = -y_arquivo`): por isso
-    A4, A6, A7 e a área podem sair com o sinal trocado em relação ao artigo. Matrizes
+    A4, A6, A7 e a área podem sair com o sinal trocado em relação ao artigo, e C, A e CA
+    estão no referencial espelhado (R C R; ver o docstring do módulo). Só `Cstar` e
+    `Sstar` vêm no referencial do arquivo, iguais ao resultado; `Cstar_nucleo` é o C*
+    antes de desfazer o espelhamento (soma das contribuições CA). Matrizes
     de rigidez na notação de Voigt do núcleo [11, 22, 33, 23, 13, 12]. Índices de
     subvolume e de face devolvidos em base 1, como no .fvt.
     """
@@ -447,5 +469,6 @@ def _detalhar(*, q, malha, C, xy, y, a, JInv, area, L, nx, ny, phiIn, thetaIn, p
         "esparsidade": _esparsidade(KgIn),
         "contrib_fases": _contribuicao_por_fase(C, Conc, area / area_total, mat, len(malha.materiais)),
         "Cstar": Cstar,
+        "Cstar_nucleo": Cstar_nucleo,
         "Sstar": np.linalg.inv(Cstar),
     }

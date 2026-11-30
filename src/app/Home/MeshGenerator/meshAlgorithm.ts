@@ -365,6 +365,9 @@ export function generateMeshData(input: MeshInput): MeshOutput | null {
       }
     });
   } else if (supportType === 'central') {
+    // Prende UMA face (a primeira na borda inferior/superior que toca x = W/2). Com
+    // periodicidade, uma face basta para tirar o corpo rígido e dá a solução periódica
+    // exata; prender as duas faces vizinhas de um nó em W/2 já restringia a solução.
     const centralCoordinateX = unitCellWidth / 2;
 
     for (let i = 0; i < facesList.length; i++) {
@@ -379,6 +382,7 @@ export function generateMeshData(input: MeshInput): MeshOutput | null {
         node1[0] !== node2[0]
       ) {
         supportedFacesList.push(i);
+        break;
       }
     }
   }

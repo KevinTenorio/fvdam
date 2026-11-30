@@ -1,6 +1,12 @@
-# Referência de regressão (núcleo TypeScript)
+# Referência de regressão
 
-Resultados do núcleo FVDAM TypeScript original (`src/app/Home`, mathjs 11.8.0) em 38 malhas de células unitárias. São a "resposta esperada" dos testes do núcleo Python e a base para medir o ganho de tempo.
+**A referência dos testes é a do próprio núcleo Python** (`referencia_python/`, gerada por `python scripts/regressao/gerar_referencia_python.py`): C*, propriedades e tamanho da malha nas 38 malhas desta pasta, com as opções padrão do núcleo. Uma diferença nos testes é uma mudança de resultado que precisa ser explicada antes de regenerar.
+
+Quando foi criada (2026-11-29), ela coincidia com a referência do núcleo TypeScript abaixo (com as linhas e colunas 13 e 12 permutadas) a menos de 1e-6 em 36 das 38 malhas. As duas diferenças são correções do núcleo Python: `frcm_alvenaria_2mm` (face repetida no mesmo subvolume, agora somada; até 0,65% em C*) e `alvenaria_6` (acoplamento C2223 de 0,55, resíduo da malha, com o sinal do espelhamento de y3 corrigido).
+
+## Referência histórica do núcleo TypeScript
+
+Resultados do núcleo FVDAM TypeScript original (`src/app/Home`, mathjs 11.8.0) nas mesmas 38 malhas. Serviram de referência na tradução para Python e para medir o ganho de tempo; o núcleo TypeScript não é mais mantido.
 
 **A fonte de verdade das malhas são os projetos `.json` do gerador**, não os `.fvt`. Um `.json` guarda o estado completo do gerador (nós, faces, subvolumes, regiões, materiais, apoios). Ao carregar um `.json`, o app só copia esse estado; o `.fvt` é gerado dele por `generateFvtFile`. A conversão aqui (`json_para_fvt.ts`) é uma cópia literal dessa função.
 

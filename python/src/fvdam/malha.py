@@ -337,11 +337,15 @@ def gerar_fvt(dados: dict) -> str:
         numero = next((k for k, m in enumerate(materials) if m["id"] == mat_id), -1) + 1
         lines.append(f"{i}\t{numero}\t0\t3\t{el[0] + 1}\t{el[1] + 1}\t{el[2] + 1}\t{el[3] + 1}")
 
+    # primeira face com esses dois nós (a mesma escolha do `find` do gerador), por dicionário:
+    # a busca linear por aresta deixava a tradução quadrática no número de faces
+    indice_face: dict = {}
+    for k, f in enumerate(faces):
+        indice_face.setdefault((f[0], f[1]), k)
+        indice_face.setdefault((f[1], f[0]), k)
+
     def face_de(a: int, b: int) -> int:
-        return next(
-            (k for k, f in enumerate(faces) if (f[0] == a and f[1] == b) or (f[0] == b and f[1] == a)),
-            -1,
-        )
+        return indice_face.get((a, b), -1)
 
     lines += ["", "%ELEMENT.C4.FACES", str(len(elements))]
     for i, el in enumerate(elements, start=1):

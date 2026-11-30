@@ -240,6 +240,16 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
     name: 'Effective stiffness',
     text: 'Homogenized 6 × 6 stiffness of the unit cell (Eqs. 35–36).'
   },
+  CstarCore: {
+    tex: '\\mathbf{C}^*_{\\mathrm{core}}',
+    name: 'Effective stiffness in the core frame',
+    text: 'Sum of Eq. (36) as the core computes it, with y₃ measured downward (y₃ → −y₃). The mirror is undone in the next line.'
+  },
+  Rm: {
+    tex: '\\mathbf{R}',
+    name: 'Mirror matrix',
+    text: 'R = diag(1, 1, 1, −1, −1, 1) in Voigt order 11, 22, 33, 23, 13, 12. It flips the sign of the components with a single index 3 (23 and 13), which undoes y₃ → −y₃.'
+  },
   Sstar: {
     tex: '\\mathbf{S}^*',
     name: 'Effective compliance',

@@ -168,7 +168,10 @@ export interface PassoAPasso {
   A_diag: M;
   areas: number[];
   materiais_sv: number[];
+  // C* no referencial do arquivo (y3 para cima), igual ao resultado; Cstar_nucleo é a soma
+  // da eq. (36) no referencial espelhado do núcleo (C* = R Cstar_nucleo R)
   Cstar: M;
+  Cstar_nucleo: M;
   Sstar: M;
   // figuras: polígonos (coordenadas do arquivo), esparsidade da matriz global no plano
   // (células não nulas numa grade B x B) e contribuição de cada fase para a diagonal de C*

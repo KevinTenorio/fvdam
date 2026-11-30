@@ -49,7 +49,11 @@ def test_soma_dos_termos_da_eq_36_da_c_estrela():
         soma += d["peso"] * d["CA"]
         pesos += d["peso"]
     assert pesos == pytest.approx(1.0)
-    np.testing.assert_allclose(soma, homogeneizar(m).C, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(soma, d["Cstar_nucleo"], rtol=1e-12, atol=1e-12)
+    # o C* final é a soma com o espelhamento de y3 desfeito (R C*_nucleo R)
+    R = np.diag([1.0, 1.0, 1.0, -1.0, -1.0, 1.0])
+    np.testing.assert_allclose(R @ soma @ R, homogeneizar(m).C, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(d["Cstar"], homogeneizar(m).C, rtol=1e-12, atol=1e-12)
 
 
 def test_texto_serializavel_e_base_1():
@@ -75,3 +79,16 @@ def test_dados_das_figuras():
     e = d["esparsidade"]
     assert e["n"] == d["global"]["gl_in"] and len(e["celulas"]) > 0
     assert e["celulas"].max() < e["B"]
+
+def test_espelhamento_desfeito_em_celula_sem_simetria():
+    """Camadas inclinadas: a soma da eq. (36) fica no referencial do núcleo (y3 espelhado) e o
+    C* final, no do arquivo; os acoplamentos com um índice 3 trocam de sinal entre os dois."""
+    from fvdam.ajustada import montar
+    from fvdam.malha import Material
+    from solucoes_exatas import Inclinado
+
+    mats = [Material(id=1, E=1000.0, nu=0.2), Material(id=2, E=10.0, nu=0.35)]
+    d = homogeneizar(montar([Inclinado(1.0, 1.0, 4, 4, 1)], 1, 1, mats), detalhe=0).detalhe
+    R = np.diag([1.0, 1.0, 1.0, -1.0, -1.0, 1.0])
+    np.testing.assert_allclose(d["Cstar"], R @ d["Cstar_nucleo"] @ R, rtol=1e-12, atol=1e-12)
+    assert d["Cstar"][1, 3] > 0 > d["Cstar_nucleo"][1, 3]  # camadas subindo para a direita: C2223 > 0
