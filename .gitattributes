@@ -1,0 +1,10 @@
+# Finais de linha: LF no repositório e na cópia de trabalho, em qualquer sistema.
+* text=auto eol=lf
+
+# Binários
+*.png binary
+*.jpg binary
+*.pdf binary
+*.ico binary
+*.woff binary
+*.woff2 binary

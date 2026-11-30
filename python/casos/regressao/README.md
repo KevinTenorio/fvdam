@@ -8,7 +8,7 @@ Quando foi criada (2026-11-29), ela coincidia com a referência do núcleo TypeS
 
 Resultados do núcleo FVDAM TypeScript original (`src/app/Home`, mathjs 11.8.0) nas mesmas 38 malhas. Serviram de referência na tradução para Python e para medir o ganho de tempo; o núcleo TypeScript não é mais mantido.
 
-**A fonte de verdade das malhas são os projetos `.json` do gerador**, não os `.fvt`. Um `.json` guarda o estado completo do gerador (nós, faces, subvolumes, regiões, materiais, apoios). Ao carregar um `.json`, o app só copia esse estado; o `.fvt` é gerado dele por `generateFvtFile`. A conversão aqui (`json_para_fvt.ts`) é uma cópia literal dessa função.
+**A fonte de verdade das malhas são os projetos `.json` do gerador**, não os `.fvt`. Um `.json` guarda o estado completo do gerador (nós, faces, subvolumes, regiões, materiais, apoios). Ao carregar um `.json`, o app só copia esse estado; o `.fvt` é gerado dele por `generateFvtFile`. A conversão aqui (`json_para_fvt.ts`) é uma cópia literal dessa função na versão anterior à otimização do gerador (PR #6). Desde então o app monta o `.fvt` com mapas no lugar das buscas lineares; a saída continua idêntica byte a byte (conferido nos 35 `.json` e em malhas de até 43 648 subvolumes).
 
 | Pasta / arquivo | Conteúdo |
 |---|---|
@@ -30,7 +30,7 @@ python python/scripts/regressao_ts/resumir.py python/casos/regressao/referencia_
 | Script | O que faz |
 |---|---|
 | `nucleo_ts.ts` | `parseFile` e `fvdamAlg` (cópias literais de `Home.controller.tsx`) e as fórmulas de `handleEffectiveStiffness` |
-| `json_para_fvt.ts` | `gerarFvt`: cópia literal de `generateFvtFile` (`MeshGenerator.controller.tsx`) |
+| `json_para_fvt.ts` | `gerarFvt`: cópia literal de `generateFvtFile` (`MeshGenerator.controller.tsx`) anterior à otimização; mesma saída da versão atual |
 | `gerar_referencia.ts` | Roda o núcleo em `.json` (via `gerarFvt`) ou `.fvt` e grava os resultados |
 | `comparar_json_fvt.ts` | Compara `.fvt` guardados com o `.fvt` gerado de cada `.json` |
 | `resumir.py` | Tabela-resumo em Markdown |

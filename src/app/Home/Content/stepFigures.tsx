@@ -195,6 +195,7 @@ export function StressFigure() {
 
 export function MappingFigure({
   q,
+  area,
   polys,
   faces,
   phaseOf,
@@ -202,6 +203,8 @@ export function MappingFigure({
   onFocus
 }: {
   q: number;
+  /** Área com sinal do subvolume no referencial do núcleo (y₃ → −y₃). */
+  area: number;
   polys: Poly[];
   faces: number[];
   phaseOf: number[];
@@ -229,15 +232,21 @@ export function MappingFigure({
     return { cx, cy, size, s, X, Y, near, W };
   }, [P, polys, q]);
   const { X, Y, size, s, near, W } = view;
-  const ccw = signedArea(P) > 0;
+  // Desenho nas coordenadas do arquivo (y₃ para cima); o núcleo usa y₃ → −y₃, que inverte o sentido.
+  const ccwDrawn = signedArea(P) > 0;
+  const ccwCore = area > 0;
   const pts = (p: Poly) => p.map((v) => `${X(v[0])},${Y(v[1])}`).join(' ');
   const [cx, cy] = centroid(P);
   const normalLen = size * 0.45;
 
   return (
     <Figure
-      caption={`Reference square (left) and subvolume ${q} in the cell (right), with outward face normals. In this mesh the vertices are numbered ${
-        ccw ? 'counterclockwise' : 'clockwise'
+      caption={`Reference square (left) and subvolume ${q} in the cell (right, file coordinates with y₃ up), with outward face normals. As drawn, the vertices run ${
+        ccwDrawn ? 'counterclockwise' : 'clockwise'
+      }; in the core's frame (y₃ → −y₃) they run ${
+        ccwCore
+          ? 'counterclockwise, as in the paper'
+          : 'clockwise, opposite to the paper (signed area and normals change sign)'
       }. Click a neighbour to focus it.`}
     >
       <div className="sbs-fig-row">
@@ -360,7 +369,7 @@ export function MappingFigure({
             const a = P[i];
             const b = P[(i + 1) % 4];
             const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
-            const sg = ccw ? 1 : -1;
+            const sg = ccwDrawn ? 1 : -1;
             const n = [(sg * (b[1] - a[1])) / L, (sg * -(b[0] - a[0])) / L];
             const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
             const tip = [m[0] + n[0] * normalLen, m[1] + n[1] * normalLen];

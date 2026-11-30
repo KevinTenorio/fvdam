@@ -1,0 +1,24 @@
+# Base case: sisal NFRCM-strengthened masonry (inputs of de Carvalho Bello et al., 2019b).
+# Units: MPa and mm. All phases isotropic.
+materials:
+  brick:        {E: 4000.0,  nu: 0.15, source: "de Carvalho Bello et al. (2019b), Table 1"}
+  joint_mortar: {E: 2350.0,  nu: 0.20, source: "de Carvalho Bello et al. (2019b), Table 1"}
+  nfrcm_matrix: {E: 13000.0, nu: 0.20, source: "de Carvalho Bello et al. (2019b), Table 2"}
+  sisal_yarn:   {E: 3145.0,  nu: 0.20, source: "de Carvalho Bello et al. (2019b), Table 2; modulus referred to A_eq"}
+geometry:
+  brick: {width: 120.0, height: 55.0, length: 250.0}   # laid as headers: wall thickness = 250
+  joint_thickness: 10.0
+  wall_thickness: 250.0
+  nfrcm:
+    thickness: 10.0          # per face; both faces strengthened
+    faces: 2
+    grid_spacing: 10.0       # 10 x 10 mm plain-woven grid at mid-thickness
+    yarn_area: 5.4           # A_eq, de Carvalho Bello et al. (2019a)
+    yarn_section: null       # to be fixed with the 3D tool: square (side 2.3238) or circle (radius 1.3111)
+    yarns_straight: true     # no undulation; yarns cross at mid-thickness
+parametric:                  # variations for the parametric study
+  nfrcm_matrix_E: [1300.0, 14400.0]
+  sisal_yarn_E: [3039.0]     # EA / A_eq = 16413 N / 5.4 mm2
+reference:
+  unreinforced_masonry: {E: 3570.0, nu: 0.15, source: "de Carvalho Bello et al. (2019b), Table 4"}
+  reinforced_masonry:   {E: 4384.0, nu: 0.18, source: "de Carvalho Bello et al. (2019b), Table 4"}

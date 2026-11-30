@@ -565,6 +565,7 @@ export default function StepByStep({
             <Out>
               <MappingFigure
                 q={d.q}
+                area={d.area}
                 polys={d.poligonos}
                 faces={d.faces}
                 phaseOf={d.materiais_sv}
@@ -652,10 +653,15 @@ export default function StepByStep({
                 )}`}
               />
               <p className="sbs-note">
-                The core measures y₃ in the opposite direction (y₃ → −y₃), so A₄, A₆, A₇, the face
-                normals and the signed area have the opposite sign to those in the paper. The volume
-                fractions v⁽ᵏ⁾ are not affected. Steps 3 to 9 work in this mirrored cell; the
-                effective stiffness is mapped back to the cell as drawn at the end of step 9.
+                The core measures y₃ in the opposite direction to the file (y₃ → −y₃). With this,
+                meshes from the app&apos;s generator and the fitted mesh follow the counterclockwise
+                numbering of the paper, and A₄, A₆, A₇, the face normals and the signed area come
+                out as in the paper; meshes numbered the other way give them with the opposite sign.
+                {d.area >= 0
+                  ? ' In this mesh the signed area is positive, as in the paper.'
+                  : ' This mesh is numbered the other way: its signed area is negative.'}{' '}
+                The volume fractions v⁽ᵏ⁾ are not affected. Steps 3 to 9 work in this mirrored cell;
+                the effective stiffness is mapped back to the cell as drawn at the end of step 9.
               </p>
             </Out>
           </Cell>

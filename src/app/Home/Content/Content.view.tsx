@@ -10,6 +10,9 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import materialColor from '/src/commons/materialColor';
 import { unitSuffix } from '/src/commons/units';
 import { orthotropicFromResults } from '/src/app/Home/MeshGenerator/orthotropic';
+import { checkVoigtReuss } from './verification';
+import VerificationPanel from './VerificationPanel';
+import { buildCsv, buildLatex, downloadText, ExportConstant } from './exportResults';
 // carregado só quando a aba abre (traz o KaTeX, ~270 kB)
 const StepByStep = lazy(() => import('./StepByStep'));
 
@@ -210,6 +213,67 @@ function ContentView({
       ]
     : [];
 
+  // limites de Voigt e Reuss com as fases e frações desta malha
+  const boundsCheck = useMemo(() => {
+    if (!res) return null;
+    try {
+      return checkVoigtReuss(
+        materials.state.map((material) => ({ C: toMatrix(material.C), area: material.area })),
+        toMatrix(res.Ch)
+      );
+    } catch {
+      return null;
+    }
+  }, [res, materials.state]);
+
+  // constantes para exportar: símbolo da tela e chave ASCII (E1, nu23, G12...)
+  const exportConstants: ExportConstant[] = constants.flatMap((group) =>
+    group.items.map(([symbol, value]) => ({
+      symbol: symbol as string,
+      key: (symbol as string)
+        .replace('ν', 'nu')
+        .replace(/[₁₂₃]/g, (c) => String('₁₂₃'.indexOf(c) + 1)),
+      value: value as number,
+      unit: units.stress && group.unit ? units.stress : ''
+    }))
+  );
+
+  function exportCsv() {
+    if (!res || !C) return;
+    const csv = buildCsv({
+      C,
+      constants: exportConstants,
+      check: boundsCheck,
+      stressUnit: units.stress,
+      meta: [
+        ['Exported', new Date().toISOString()],
+        ['Core', CORE_LABELS[res.core ?? 'typescript']],
+        ['Core details', res.coreDetails ?? ''],
+        ['Subvolumes', String(elements.state.length)],
+        ['Solver time (ms)', elapsedTime.state.toFixed(0)]
+      ]
+    });
+    downloadText('fvdam-results.csv', csv, 'text/csv');
+  }
+
+  function copyLatex() {
+    if (!C) return;
+    const groupFmt = new Map(
+      constants.flatMap((group) => group.items.map(([symbol]) => [symbol as string, group.fmt]))
+    );
+    copy(
+      'tex',
+      buildLatex({
+        C,
+        constants: exportConstants,
+        formatC: (x) => fmtC.format(x),
+        formatConstant: (c) => (groupFmt.get(c.symbol) ?? fmtC).format(c.value),
+        isZero,
+        stressUnit: units.stress
+      })
+    );
+  }
+
   return (
     <div id="fvdam-section" className="fv-ws">
       <aside className="fv-rail" aria-label="Analysis inputs">
@@ -369,6 +433,22 @@ function ContentView({
             >
               Download results (.json)
             </button>
+            <button
+              type="button"
+              className="btn btn-block"
+              title="C*, engineering constants and the bounds check in full precision"
+              onClick={exportCsv}
+            >
+              Download table (.csv)
+            </button>
+            <button
+              type="button"
+              className="btn btn-block"
+              title="C* and the engineering constants as booktabs tables, with the decimals shown on screen"
+              onClick={copyLatex}
+            >
+              {copied === 'tex' ? 'LaTeX copied' : 'Copy LaTeX tables'}
+            </button>
           </section>
         )}
       </aside>
@@ -523,6 +603,15 @@ function ContentView({
                     ))}
                   </div>
                 </section>
+
+                {boundsCheck && (
+                  <VerificationPanel
+                    check={boundsCheck}
+                    format={(x) => (isZero(x) ? '0' : fmtC.format(x))}
+                    unitLabel={units.stress}
+                    swappedShear={res.core !== 'python'}
+                  />
+                )}
               </div>
             )}
           </>
