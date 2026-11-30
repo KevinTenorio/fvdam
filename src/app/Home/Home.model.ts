@@ -46,6 +46,8 @@ export interface Results {
   Ch: math.MathCollection;
   core?: FvdamCore;
   coreDetails?: string;
+  // texto .fvt resolvido pelo núcleo Python (para o passo a passo)
+  fvtText?: string;
 }
 
 export type FvdamCore = 'typescript' | 'python';

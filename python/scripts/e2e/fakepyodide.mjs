@@ -10,7 +10,8 @@ const chamar = (fn, args) => {
 };
 const web = {
   malha_ajustada: (e) => chamar('malha_ajustada', [e]),
-  homogeneizar_texto: (t, f) => chamar('homogeneizar_texto', [t, f])
+  homogeneizar_texto: (t, f) => chamar('homogeneizar_texto', [t, f]),
+  passo_a_passo_texto: (t, q) => chamar('passo_a_passo_texto', [t, q])
 };
 export async function loadPyodide() {
   return {

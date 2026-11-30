@@ -24,6 +24,7 @@ export interface IContentControllerProps {
   pythonStatus: PythonRuntimeStatus;
   inputStale: boolean;
   onUseAsMaterial: (material: IImportedMaterial) => void;
+  onShowModel: () => void;
 }
 export interface IContentViewProps {
   nodes: IState<Node[]>;
@@ -38,4 +39,5 @@ export interface IContentViewProps {
   pythonStatus: PythonRuntimeStatus;
   inputStale: boolean;
   onUseAsMaterial: (material: IImportedMaterial) => void;
+  onShowModel: () => void;
 }

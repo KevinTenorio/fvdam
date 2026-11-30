@@ -5,11 +5,13 @@ import { IContentViewProps } from './Content.model';
 import './Content.styles.css';
 import { useAppContext } from '/src/app/App.context';
 import { AppContext } from '/src/app/App.model';
-import { FvdamCore, PythonRuntimeStatus } from '/src/app/Home/Home.model';
-import { useEffect, useRef, useState } from 'react';
+import { FvdamCore, IElement, Material, PythonRuntimeStatus } from '/src/app/Home/Home.model';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import materialColor from '/src/commons/materialColor';
 import { unitSuffix } from '/src/commons/units';
 import { orthotropicFromResults } from '/src/app/Home/MeshGenerator/orthotropic';
+// carregado só quando a aba abre (traz o KaTeX, ~270 kB)
+const StepByStep = lazy(() => import('./StepByStep'));
 
 const CORE_LABELS: Record<FvdamCore, string> = {
   python: 'Python (in browser)',
@@ -89,7 +91,7 @@ function RunControls({
                   ? 'NumPy/SciPy core running in the browser (Pyodide). The first run downloads the Python runtime.'
                   : hasOrthotropic
                   ? 'The TypeScript core reads only isotropic phases.'
-                  : 'Original TypeScript core (mathjs), kept as the legacy reference: isotropic phases only, slow for large meshes, and it reports G12 and G13 swapped.'
+                  : 'TypeScript core (mathjs): isotropic phases only, slow for large meshes, and it reports G12 and G13 swapped. Prefer the Python core.'
               }
               onClick={() => setCore(option)}
             >
@@ -104,8 +106,8 @@ function RunControls({
         )}
         {core === 'typescript' && (
           <span className="fv-status">
-            Legacy core: G12 and G13 come out swapped. Runs in a background worker; you can cancel
-            it.
+            This core reports G12 and G13 swapped; prefer the Python core. It runs in a background
+            worker and can be cancelled.
           </span>
         )}
         {hasOrthotropic && (
@@ -138,30 +140,13 @@ function ContentView({
   meshData,
   pythonStatus,
   inputStale,
-  onUseAsMaterial
+  onUseAsMaterial,
+  onShowModel
 }: IContentViewProps) {
   const { units }: AppContext = useAppContext();
   const len = unitSuffix(units.length);
   const stress = unitSuffix(units.stress);
-  const area = units.length ? ` (${units.length}²)` : '';
-
-  // a seção da FVDAM abre abaixo do editor de malha: leva o usuário até ela
-  // ao enviar uma malha e de novo quando os resultados chegam
-  const sectionRef = useRef<HTMLDivElement>(null);
-  const resultsRef = useRef<HTMLDivElement>(null);
-  // rola só na vertical (scrollIntoView também deslocava a página para o lado)
-  function scrollToTop(element: HTMLElement | null, onlyIfHidden = false) {
-    if (!element) return;
-    const rect = element.getBoundingClientRect();
-    if (onlyIfHidden && rect.top >= 56 && rect.bottom <= window.innerHeight) return;
-    window.scrollTo({ top: window.scrollY + rect.top - 66, behavior: 'smooth' });
-  }
-  useEffect(() => {
-    scrollToTop(sectionRef.current);
-  }, [elements.state]);
-  useEffect(() => {
-    if (results.state) scrollToTop(resultsRef.current, true);
-  }, [results.state]);
+  const unitSp = units.stress ? ` ${units.stress}` : '';
 
   const [copied, setCopied] = useState<string | null>(null);
   function copy(what: string, text: string) {
@@ -182,6 +167,8 @@ function ContentView({
   const importedCount = useRef(0);
 
   const res = results.state;
+  // resultados resumidos ou passo a passo da formulação
+  const [view, setView] = useState<'summary' | 'steps'>('summary');
   const C = res ? toMatrix(res.Ch) : null;
   const maxAbs = C ? Math.max(...C.flat().map(Math.abs)) : 0;
   const isZero = (value: number) => Math.abs(value) <= 1e-9 * maxAbs;
@@ -224,39 +211,37 @@ function ContentView({
     : [];
 
   return (
-    <div ref={sectionRef} id="fvdam-section" className="fv" aria-label="FVDAM homogenization">
-      <h2 className="fv-heading">Homogenization</h2>
-      {inputStale && (
-        <div role="status" className="notice notice-warn fv-stale">
-          The model changed after it was sent. This section still shows the mesh that was sent
-          {res ? ' and its results' : ''}: use <strong>Send to FVDAM</strong> again to solve the
-          current model.
-        </div>
-      )}
-      <div className="fv-grid">
-        <section className="panel" aria-labelledby="fv-cell-title">
-          <h3 className="panel-title" id="fv-cell-title">
-            Unit cell
-          </h3>
-          <dl className="fv-kv">
-            <dt>Size{len}</dt>
-            <dd className="mono">
-              {fmtStiffness.format(width)} × {fmtStiffness.format(height)}
-            </dd>
-            <dt>Area{area}</dt>
-            <dd className="mono">{fmtStiffness.format(width * height)}</dd>
-            <dt>Subvolumes</dt>
-            <dd className="mono">{elements.state.length}</dd>
-            <dt>Nodes</dt>
-            <dd className="mono">{nodes.state.length}</dd>
-            <dt>Faces</dt>
-            <dd className="mono">{faces.state.length}</dd>
-            <dt>Restrained faces</dt>
-            <dd className="mono">{restrained}</dd>
-          </dl>
+    <div id="fvdam-section" className="fv-ws">
+      <aside className="fv-rail" aria-label="Analysis inputs">
+        <section className="fv-rail-sec" aria-labelledby="fv-cell-title">
+          <div className="fv-cell-head">
+            <CellThumb elements={elements.state} materials={materials.state} meshData={meshData} />
+            <div className="fv-cell-info">
+              <h3 className="panel-title" id="fv-cell-title">
+                Unit cell
+              </h3>
+              <dl className="fv-kv fv-kv-tight">
+                <dt>Size{len}</dt>
+                <dd className="mono">
+                  {fmtStiffness.format(width)} × {fmtStiffness.format(height)}
+                </dd>
+                <dt>Subvolumes</dt>
+                <dd className="mono">{elements.state.length}</dd>
+                <dt>Nodes</dt>
+                <dd className="mono">{nodes.state.length}</dd>
+                <dt>Faces</dt>
+                <dd className="mono">{faces.state.length}</dd>
+                <dt>Restrained</dt>
+                <dd className="mono">{restrained}</dd>
+              </dl>
+            </div>
+          </div>
+          <button type="button" className="btn btn-block" onClick={onShowModel}>
+            ← Back to the model
+          </button>
         </section>
 
-        <section className="panel fv-wide" aria-labelledby="fv-mat-title">
+        <section className="fv-rail-sec" aria-labelledby="fv-mat-title">
           <h3 className="panel-title" id="fv-mat-title">
             Phases
           </h3>
@@ -280,73 +265,46 @@ function ContentView({
               />
             ))}
           </div>
-          <div className="fv-table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Phase</th>
-                  <th className="num">
-                    <span className="sym">E</span>
-                    {stress}
-                  </th>
-                  <th className="num">
-                    <span className="sym">ν</span>
-                  </th>
-                  <th className="num">Area{area}</th>
-                  <th className="num" title="Volume fraction">
-                    <span className="sym">V</span>
-                    <sub>f</sub>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {materials.state.map((material, index) => (
-                  <tr key={material.label + index}>
-                    <td>
-                      <span className="fv-phase">
-                        <span
-                          className="swatch"
-                          style={{ backgroundColor: materialColor(meshData, index) }}
-                        />
-                        {material.label}
-                      </span>
-                    </td>
-                    {material.orthotropic ? (
-                      <>
-                        <td
-                          className="num"
-                          title={
-                            'Orthotropic: ' +
-                            ['E1', 'E2', 'E3', 'ν12', 'ν13', 'ν23', 'G12', 'G13', 'G23']
-                              .map(
-                                (k, i) =>
-                                  `${k} = ${fmtStiffness.format(material.orthotropic?.[i] ?? NaN)}`
-                              )
-                              .join(', ')
-                          }
-                        >
-                          {fmtStiffness.format(material.orthotropic[1])} (E2, ortho)
-                        </td>
-                        <td className="num">{fmtRatio.format(material.orthotropic[5])} (ν23)</td>
-                      </>
-                    ) : (
-                      <>
-                        <td className="num">{fmtStiffness.format(material.young)}</td>
-                        <td className="num">{fmtRatio.format(material.poisson)}</td>
-                      </>
-                    )}
-                    <td className="num">{fmtStiffness.format(Math.abs(material.area))}</td>
-                    <td className="num">
-                      {((Math.abs(material.area) * 100) / totalArea).toFixed(2)}%
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ul className="fv-phase-list">
+            {materials.state.map((material, index) => (
+              <li key={material.label + index}>
+                <span className="fv-phase">
+                  <span
+                    className="swatch"
+                    style={{ backgroundColor: materialColor(meshData, index) }}
+                  />
+                  {material.label}
+                </span>
+                <span className="mono">
+                  {((Math.abs(material.area) * 100) / totalArea).toFixed(2)}%
+                </span>
+                <span
+                  className="fv-phase-props mono"
+                  title={
+                    material.orthotropic
+                      ? ['E1', 'E2', 'E3', 'ν12', 'ν13', 'ν23', 'G12', 'G13', 'G23']
+                          .map(
+                            (k, i) =>
+                              `${k} = ${fmtStiffness.format(material.orthotropic?.[i] ?? NaN)}`
+                          )
+                          .join(', ')
+                      : undefined
+                  }
+                >
+                  {material.orthotropic
+                    ? `orthotropic · E₂ ${fmtStiffness.format(
+                        material.orthotropic[1]
+                      )}${unitSp} · ν₂₃ ${fmtRatio.format(material.orthotropic[5])}`
+                    : `E ${fmtStiffness.format(material.young)}${unitSp} · ν ${fmtRatio.format(
+                        material.poisson
+                      )}`}
+                </span>
+              </li>
+            ))}
+          </ul>
         </section>
 
-        <section className="panel" aria-labelledby="fv-run-title">
+        <section className="fv-rail-sec" aria-labelledby="fv-run-title">
           <h3 className="panel-title" id="fv-run-title">
             Solve
           </h3>
@@ -357,103 +315,9 @@ function ContentView({
             hasOrthotropic={hasOrthotropic}
           />
         </section>
-      </div>
 
-      {res && C && (
-        <div ref={resultsRef} id="fvdam-results" className="fv-grid fv-results">
-          <section className="panel fv-wide" aria-labelledby="fv-c-title">
-            <h3 className="panel-title" id="fv-c-title">
-              Effective stiffness C*
-              <small>{units.stress ? `${units.stress}, ` : ''}Voigt notation</small>
-              <span style={{ flex: 1 }} />
-              <button
-                type="button"
-                className="btn"
-                onClick={() => copy('C', C.map((row) => row.join('\t')).join('\n'))}
-                title="Copy the 6×6 matrix (tab-separated, full precision)"
-              >
-                {copied === 'C' ? 'Copied' : 'Copy matrix'}
-              </button>
-            </h3>
-            <div className="fv-table-wrap">
-              <table className="fv-matrix mono">
-                <thead>
-                  <tr>
-                    <th aria-label="Row" />
-                    {VOIGT.map((index) => (
-                      <th key={index} scope="col">
-                        {index}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {C.map((row, i) => (
-                    <tr key={i}>
-                      <th scope="row">{VOIGT[i]}</th>
-                      {row.map((value, j) => (
-                        <td
-                          key={j}
-                          data-diag={i === j}
-                          data-zero={isZero(value)}
-                          title={`C*${VOIGT[i]}${VOIGT[j]} = ${value}`}
-                        >
-                          {isZero(value) ? '0' : fmtC.format(value)}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <section className="panel fv-wide" aria-labelledby="fv-eng-title">
-            <h3 className="panel-title" id="fv-eng-title">
-              Engineering constants
-              <span style={{ flex: 1 }} />
-              <button
-                type="button"
-                className="btn"
-                title="Copy the constants (tab-separated, full precision)"
-                onClick={() =>
-                  copy(
-                    'eng',
-                    constants
-                      .flatMap((group) =>
-                        group.items.map(([symbol, value]) => `${symbol}\t${value}`)
-                      )
-                      .join('\n')
-                  )
-                }
-              >
-                {copied === 'eng' ? 'Copied' : 'Copy'}
-              </button>
-            </h3>
-            <div className="fv-constants">
-              {constants.map((group) => (
-                <div key={group.name} className="fv-const-group">
-                  <div className="field-label">
-                    {group.name}
-                    <span className="unit">{group.unit}</span>
-                  </div>
-                  <dl className="fv-kv">
-                    {group.items.map(([symbol, value]) => (
-                      <div key={symbol as string} style={{ display: 'contents' }}>
-                        <dt>
-                          <span className="sym">{(symbol as string).charAt(0)}</span>
-                          <sub>{(symbol as string).slice(1)}</sub>
-                        </dt>
-                        <dd className="mono">{group.fmt.format(value as number)}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          <section className="panel" aria-labelledby="fv-runinfo-title">
+        {res && (
+          <section className="fv-rail-sec" aria-labelledby="fv-runinfo-title">
             <h3 className="panel-title" id="fv-runinfo-title">
               Run
             </h3>
@@ -473,7 +337,6 @@ function ContentView({
               <button
                 type="button"
                 className="btn btn-block"
-                style={{ marginTop: 'var(--space-3)' }}
                 title="Adds these effective properties to the modeler as an orthotropic material, to use in the next homogenization step."
                 onClick={() => {
                   importedCount.current += 1;
@@ -489,10 +352,10 @@ function ContentView({
             <button
               type="button"
               className="btn btn-block"
-              style={{ marginTop: 'var(--space-3)' }}
               onClick={() => {
+                // fvtText fica fora do download (é a entrada, pode ser grande)
                 const data = {
-                  results: { ...res, Ch: res.Ch }
+                  results: { ...res, fvtText: undefined, Ch: res.Ch }
                 };
                 const dataStr =
                   'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(data));
@@ -507,9 +370,220 @@ function ContentView({
               Download results (.json)
             </button>
           </section>
-        </div>
-      )}
+        )}
+      </aside>
+
+      <main className="fv-main" aria-label="FVDAM results">
+        <h2 className="sr-only">FVDAM homogenization</h2>
+        {inputStale && (
+          <div role="status" className="notice notice-warn">
+            The model changed after it was sent. This workspace still shows the mesh that was sent
+            {res ? ' and its results' : ''}: use <strong>Send to FVDAM</strong> again to solve the
+            current model.
+          </div>
+        )}
+
+        {!res || !C ? (
+          <div className="fv-empty">
+            <p>
+              Choose the solver core and run FVDAM to compute the effective stiffness C* of this
+              cell.
+            </p>
+          </div>
+        ) : (
+          <>
+            <div className="segmented fv-view-tabs" role="tablist" aria-label="Results view">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={view === 'summary'}
+                aria-pressed={view === 'summary'}
+                onClick={() => setView('summary')}
+              >
+                Results
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={view === 'steps'}
+                aria-pressed={view === 'steps'}
+                disabled={res.core !== 'python'}
+                title={
+                  res.core === 'python'
+                    ? 'Walk through the formulation with the intermediate values of each step'
+                    : 'Available for runs with the Python core'
+                }
+                onClick={() => setView('steps')}
+              >
+                Step by step
+              </button>
+            </div>
+
+            {view === 'steps' && res.core === 'python' ? (
+              <div id="fvdam-steps">
+                <Suspense fallback={<p className="fv-status">Loading the step-by-step view…</p>}>
+                  <StepByStep
+                    fvtText={res.fvtText}
+                    nSubvolumes={elements.state.length}
+                    stressUnit={units.stress}
+                  />
+                </Suspense>
+              </div>
+            ) : (
+              <div id="fvdam-results" className="fv-results-grid">
+                <section className="panel" aria-labelledby="fv-c-title">
+                  <h3 className="panel-title" id="fv-c-title">
+                    Effective stiffness C*
+                    <small>{units.stress ? `${units.stress}, ` : ''}Voigt notation</small>
+                    <span style={{ flex: 1 }} />
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => copy('C', C.map((row) => row.join('\t')).join('\n'))}
+                      title="Copy the 6×6 matrix (tab-separated, full precision)"
+                    >
+                      {copied === 'C' ? 'Copied' : 'Copy matrix'}
+                    </button>
+                  </h3>
+                  <div className="fv-table-wrap">
+                    <table className="fv-matrix mono">
+                      <thead>
+                        <tr>
+                          <th aria-label="Row" />
+                          {VOIGT.map((index) => (
+                            <th key={index} scope="col">
+                              {index}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {C.map((row, i) => (
+                          <tr key={i}>
+                            <th scope="row">{VOIGT[i]}</th>
+                            {row.map((value, j) => (
+                              <td
+                                key={j}
+                                data-diag={i === j}
+                                data-zero={isZero(value)}
+                                title={`C*${VOIGT[i]}${VOIGT[j]} = ${value}`}
+                              >
+                                {isZero(value) ? '0' : fmtC.format(value)}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <section className="panel" aria-labelledby="fv-eng-title">
+                  <h3 className="panel-title" id="fv-eng-title">
+                    Engineering constants
+                    <span style={{ flex: 1 }} />
+                    <button
+                      type="button"
+                      className="btn"
+                      title="Copy the constants (tab-separated, full precision)"
+                      onClick={() =>
+                        copy(
+                          'eng',
+                          constants
+                            .flatMap((group) =>
+                              group.items.map(([symbol, value]) => `${symbol}\t${value}`)
+                            )
+                            .join('\n')
+                        )
+                      }
+                    >
+                      {copied === 'eng' ? 'Copied' : 'Copy'}
+                    </button>
+                  </h3>
+                  <div className="fv-constants">
+                    {constants.map((group) => (
+                      <div key={group.name} className="fv-const-group">
+                        <div className="field-label">
+                          {group.name}
+                          <span className="unit">{group.unit}</span>
+                        </div>
+                        <dl className="fv-kv">
+                          {group.items.map(([symbol, value]) => (
+                            <div key={symbol as string} style={{ display: 'contents' }}>
+                              <dt>
+                                <span className="sym">{(symbol as string).charAt(0)}</span>
+                                <sub>{(symbol as string).slice(1)}</sub>
+                              </dt>
+                              <dd className="mono">{group.fmt.format(value as number)}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </div>
+            )}
+          </>
+        )}
+      </main>
     </div>
+  );
+}
+
+// miniatura da célula: subvolumes pintados pela fase, x₃ para cima
+function CellThumb({
+  elements,
+  materials,
+  meshData
+}: {
+  elements: IElement[];
+  materials: Material[];
+  meshData: any;
+}) {
+  const polys = useMemo(() => {
+    if (elements.length === 0) return null;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    elements.forEach((element) =>
+      element.nodes.forEach((node) => {
+        minX = Math.min(minX, node.x);
+        maxX = Math.max(maxX, node.x);
+        minY = Math.min(minY, node.y);
+        maxY = Math.max(maxY, node.y);
+      })
+    );
+    const w = maxX - minX || 1;
+    const h = maxY - minY || 1;
+    const indexById = new Map(materials.map((material, index) => [material.id, index]));
+    return {
+      w,
+      h,
+      items: elements.map((element) => ({
+        id: element.id,
+        points: element.nodes.map((node) => `${node.x - minX},${maxY - node.y}`).join(' '),
+        color: materialColor(meshData, indexById.get(element.material?.id) ?? 0)
+      }))
+    };
+  }, [elements, materials, meshData]);
+  if (!polys) return null;
+  const size = 96;
+  const scale = size / Math.max(polys.w, polys.h);
+  return (
+    <svg
+      className="fv-thumb"
+      width={polys.w * scale}
+      height={polys.h * scale}
+      viewBox={`0 0 ${polys.w} ${polys.h}`}
+      role="img"
+      aria-label="Unit cell, subvolumes colored by phase"
+    >
+      {polys.items.map((p) => (
+        <polygon key={p.id} points={p.points} fill={p.color} />
+      ))}
+    </svg>
   );
 }
 

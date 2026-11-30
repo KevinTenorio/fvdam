@@ -3,7 +3,7 @@
 // É exportado para o controller
 import { useAppContext } from '../App.context';
 import { AppContext } from '../App.model';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { LENGTH_UNITS, STRESS_UNITS } from '/src/commons/units';
 import { IState } from '/src/index.model';
 import {
@@ -63,6 +63,13 @@ function HomeView({
   const [dragging, setDragging] = useState(false);
   // o modelo mudou depois de enviado: a seção da FVDAM mostra a entrada antiga
   const [solveStale, setSolveStale] = useState(false);
+  // área do workbench: modelo ou análise (célula, fases, solver e resultados)
+  const [workspace, setWorkspace] = useState<'model' | 'analysis'>('model');
+  // malha nova na FVDAM (enviada pelo modelador ou .fvt aberto) abre a análise;
+  // voltar a editar o modelo (página 'mesh') fecha
+  useEffect(() => {
+    setWorkspace(page.state === 'fvdam' && nodes.state.length > 0 ? 'analysis' : 'model');
+  }, [page.state, nodes.state]);
   const solve = {
     loaded: page.state === 'fvdam' && nodes.state.length > 0,
     hasResults: !!results.state,
@@ -188,22 +195,30 @@ function HomeView({
         parseFile={parseFile}
         solve={solve}
         onSolveStale={setSolveStale}
+        workspace={{
+          mode: solve.loaded ? workspace : 'model',
+          set: setWorkspace,
+          analysis: solve.loaded && (
+            <FvdamContent
+              materials={materials}
+              nodes={nodes}
+              elements={elements}
+              faces={faces}
+              nodesInfo={nodesInfo}
+              results={results}
+              elapsedTime={elapsedTime}
+              handleExecuteFvdam={handleExecuteFvdam}
+              pythonStatus={pythonStatus}
+              inputStale={solveStale}
+              onUseAsMaterial={(material) => {
+                importMaterial.set(material);
+                setWorkspace('model');
+              }}
+              onShowModel={() => setWorkspace('model')}
+            />
+          )
+        }}
       />
-      {page.state === 'fvdam' && (
-        <FvdamContent
-          materials={materials}
-          nodes={nodes}
-          elements={elements}
-          faces={faces}
-          nodesInfo={nodesInfo}
-          results={results}
-          elapsedTime={elapsedTime}
-          handleExecuteFvdam={handleExecuteFvdam}
-          pythonStatus={pythonStatus}
-          inputStale={solveStale}
-          onUseAsMaterial={(material) => importMaterial.set(material)}
-        />
-      )}
     </div>
   );
 }

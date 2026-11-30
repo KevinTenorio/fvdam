@@ -1,9 +1,9 @@
-"""Fases ortotrópicas (A05): entrada, verificação da rigidez e soluções exatas.
+"""Fases ortotrópicas: entrada, verificação da rigidez e soluções exatas.
 
 Os testes de laminado usam a solução exata de um laminado periódico (camadas planas,
 interface normal a y2 ou a y3): na direção normal n, as trações σnn, σn1 e σn(t) são
 contínuas; as deformações no plano das camadas também. Com fases ortotrópicas de
-C1313 ≠ C1212 ≠ C2323, esses testes pegam os dois erros do código antigo (`phiIn[0,0]`
+C1313 ≠ C1212 ≠ C2323, esses testes pegam os dois erros do núcleo TypeScript (`phiIn[0,0]`
 e a troca de γ12/γ13 no antiplano).
 """
 
@@ -145,7 +145,7 @@ def test_material_com_C_direta():
 
 # Só malhas com periodicidade nas duas direções: com a periodicidade vertical desligada
 # (células do NFRCM), nem um material isotrópico homogêneo devolve a própria C, porque as
-# faces de cima e de baixo ficam livres (achado da A05, ver A06).
+# faces de cima e de baixo ficam livres (a condição de apoio ainda está em estudo).
 @pytest.mark.parametrize("nome", ["alvenaria_1", "alvenaria_3", "alvenaria_4", "matriz_fibra_8", "convergencia_serrilhado"])
 def test_celula_homogenea_ortotropica_devolve_a_propria_C(nome):
     d = _com_fases(_json(nome), lambda r: 0, [FASE_A])

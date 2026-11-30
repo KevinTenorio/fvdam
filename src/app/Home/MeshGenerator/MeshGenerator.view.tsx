@@ -111,9 +111,11 @@ function MeshGeneratorView({
   validation,
   sendToFvdam,
   applyTemplate,
+  clearCell,
   history,
   autosave,
-  solve
+  solve,
+  workspace
 }: IMeshGeneratorViewProps) {
   const { units, messages, clearMessages, loadingMessages, log }: AppContext = useAppContext();
   const len = unitSuffix(units.length);
@@ -153,6 +155,8 @@ function MeshGeneratorView({
   });
   const toggleSection = (id: string) => setOpenSections((prev) => ({ ...prev, [id]: !prev[id] }));
   function focusSection(id: string) {
+    // as etapas do modelo trazem de volta a área do modelo, se a análise estiver aberta
+    workspace.set('model');
     setOpenSections((prev) => ({ ...prev, [id]: true }));
     window.setTimeout(() => {
       const section = document.getElementById(`mg-section-${id}`);
@@ -164,12 +168,6 @@ function MeshGeneratorView({
         });
       }
     }, 0);
-  }
-  function scrollToId(id: string) {
-    const element = document.getElementById(id);
-    if (!element) return;
-    const rect = element.getBoundingClientRect();
-    window.scrollTo({ top: window.scrollY + rect.top - 66, behavior: 'smooth' });
   }
 
   const selectedRegion = regions.state.find((region) => region.id === selectedRegionId);
@@ -410,19 +408,16 @@ function MeshGeneratorView({
         : solve.stale
         ? 'model changed since sent'
         : 'mesh sent',
-      onClick: () => (solve.loaded ? scrollToId('fvdam-section') : sendRef.current?.focus())
+      current: workspace.mode === 'analysis' && !solve.hasResults,
+      onClick: () => (solve.loaded ? workspace.set('analysis') : sendRef.current?.focus())
     },
     {
       id: 'results',
       label: 'Results',
       state: !solve.hasResults ? 'pending' : solve.stale ? 'stale' : 'ok',
       detail: !solve.hasResults ? 'run FVDAM' : solve.stale ? 'for the previous model' : 'C* ready',
-      onClick: () =>
-        solve.hasResults
-          ? scrollToId('fvdam-results')
-          : solve.loaded
-          ? scrollToId('fvdam-section')
-          : sendRef.current?.focus()
+      current: workspace.mode === 'analysis' && solve.hasResults,
+      onClick: () => (solve.loaded ? workspace.set('analysis') : sendRef.current?.focus())
     }
   ];
 
@@ -644,7 +639,7 @@ function MeshGeneratorView({
   // pré-visualização das inclusões no desenho, enquanto o editor está aberto
   const inclusionOverlay = useMemo(
     () =>
-      showInclusions && hasCell
+      (showInclusions || stuffToShow.state.inclusions) && hasCell
         ? previewShapes(
             inclusionSetup.state,
             unitCellWidth.state as number,
@@ -658,6 +653,7 @@ function MeshGeneratorView({
         : [],
     [
       showInclusions,
+      stuffToShow.state.inclusions,
       hasCell,
       inclusionSetup.state,
       unitCellWidth.state,
@@ -701,7 +697,8 @@ function MeshGeneratorView({
           </button>
         </div>
       )}
-      <div className="mg">
+      {workspace.mode === 'analysis' && workspace.analysis}
+      <div className="mg" style={workspace.mode === 'analysis' ? { display: 'none' } : undefined}>
         <aside ref={sidebarRef} className="mg-sidebar" aria-label="Model inputs">
           {templateSection}
           <Section
@@ -1348,6 +1345,26 @@ function MeshGeneratorView({
               {meshStale ? 'Out of date · ' : ''}
               {meshStats}
             </div>
+            <button
+              type="button"
+              className="btn btn-block"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    'Remove all regions, inclusions and the mesh? Materials, cell size and boundary settings are kept (Ctrl+Z undoes).'
+                  )
+                )
+                  clearCell();
+              }}
+              disabled={
+                regions.state.length === 0 &&
+                inclusionSetup.state.inclusions.length === 0 &&
+                elements.state.length === 0
+              }
+              title="Remove regions, inclusions and mesh; keep materials, cell size and boundary"
+            >
+              Clear regions, inclusions and mesh
+            </button>
           </Section>
         </aside>
 

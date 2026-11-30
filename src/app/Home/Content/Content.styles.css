@@ -173,3 +173,149 @@
 .fv-stale {
   margin: 0;
 }
+
+/* abas Results | Step by step */
+.fv-view-tabs {
+  align-self: flex-start;
+}
+
+/* ---------- área de análise: ocupa o lugar da barra lateral + viewport ---------- */
+.fv-ws {
+  display: flex;
+  width: 100%;
+  height: calc(100vh - var(--wb-top, 100px));
+  min-height: 520px;
+  border-bottom: 1px solid var(--border);
+}
+
+.fv-rail {
+  flex: 0 0 340px;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-y: auto;
+  background: var(--surface-2);
+  border-right: 1px solid var(--border);
+  padding: var(--space-3) var(--space-4) var(--space-5);
+  display: flex;
+  flex-direction: column;
+}
+
+.fv-rail-sec {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4) 0;
+}
+
+.fv-rail-sec + .fv-rail-sec {
+  border-top: 1px solid var(--border);
+}
+
+.fv-rail .panel-title {
+  margin: 0;
+}
+
+.fv-cell-head {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+}
+
+.fv-cell-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.fv-kv-tight {
+  margin-top: var(--space-1);
+  row-gap: 2px;
+}
+
+.fv-thumb {
+  flex: 0 0 auto;
+  display: block;
+  border: 1px solid var(--border-strong);
+}
+
+.fv-phase-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.fv-phase-list li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px var(--space-2);
+  align-items: baseline;
+}
+
+.fv-phase-props {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.fv-main {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: var(--space-4) var(--space-5) var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.fv-main .notice {
+  margin: 0;
+}
+
+/* a área rola por inteiro: os blocos não encolhem (sem isso, as abas, que têm
+   overflow: hidden, encolhiam até sumir quando o passo a passo ficava alto) */
+.fv-main > * {
+  flex-shrink: 0;
+}
+
+.fv-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  text-align: center;
+}
+
+.fv-results-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .fv-results-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 860px) {
+  .fv-ws {
+    flex-direction: column;
+    height: auto;
+  }
+
+  .fv-rail {
+    flex: none;
+    width: 100%;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .fv-main {
+    overflow: visible;
+  }
+}

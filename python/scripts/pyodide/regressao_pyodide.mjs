@@ -22,7 +22,7 @@ console.log('versões', JSON.stringify(web.versoes().toJs({ dict_converter: Obje
 console.log(`carga do Pyodide + numpy + scipy: ${(tCarga / 1000).toFixed(1)} s`);
 
 const reg = join(raiz, 'casos/regressao');
-// Desde a A05 o núcleo Python corrige a troca de γ12/γ13 do TS: para fases isotrópicas,
+// O núcleo Python corrige a troca de γ12/γ13 do TS: para fases isotrópicas,
 // o C* correto é o do TS com as linhas e colunas 4 e 5 permutadas.
 const P = [0, 1, 2, 3, 5, 4];
 let pior = 0;

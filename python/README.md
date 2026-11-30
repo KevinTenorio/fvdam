@@ -28,7 +28,7 @@ res.C              # C* 6x6 (Voigt: 11, 22, 33, 23, 13, 12)
 res.propriedades   # E11, E22, E33, v12, v13, v23, G12, G13, G23
 ```
 
-**Eixos:** os mesmos do código antigo. A célula fica no plano x2–x3 e x1 é a direção contínua.
+**Eixos:** os mesmos do núcleo TypeScript. A célula fica no plano x2–x3 e x1 é a direção contínua.
 
 ## Fases ortotrópicas
 

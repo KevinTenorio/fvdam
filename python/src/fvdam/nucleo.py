@@ -8,21 +8,26 @@ ordem de operações por subvolume. Muda a implementação:
 - a rigidez global é montada esparsa (SciPy) e fatorada uma vez por problema
   (no plano e antiplano), servindo aos 4 + 2 casos de deformação média.
 
-Convenção de eixos (a mesma do código antigo): a célula está no plano x2–x3 e x1 é a
-direção contínua. Em notação de Voigt, a ordem é [11, 22, 33, 23, 13, 12].
+Convenção de eixos (a mesma do núcleo TypeScript): a célula está no plano x2–x3 e x1 é a
+direção contínua. Em notação de Voigt, a ordem é [11, 22, 33, 23, 13, 12]. A geometria
+dos subvolumes usa y3 com o sentido trocado (y = -y do arquivo), como o núcleo
+TypeScript; por isso A4, A6, A7 (Gattu et al., 2008, eqs. 10-12), as normais e as
+áreas com sinal saem com o sinal oposto ao do artigo. As frações volumétricas não mudam.
 
-Fases ortotrópicas (A05): cada fase entra com sua C 6x6 (ver material.py), desde que
+Fases ortotrópicas: cada fase entra com sua C 6x6 (ver material.py), desde que
 ortotrópica com eixos alinhados aos da célula (Gattu et al., 2008, eq. 26). Para isso,
 duas diferenças em relação ao código TypeScript, inócuas ou de rótulo para fases
 isotrópicas:
 
 1. `phiIn[0,0]` usa C2323 (cisalhamento no plano) no termo em ∂²u2/∂y3², como na
-   formulação; o código antigo usava C1313, igual a C2323 só em material isotrópico.
+   formulação (eq. 16; o Apêndice do artigo imprime C55 nesse termo); o núcleo TypeScript
+   usa C1313, igual a C2323 só em material isotrópico.
 2. No problema antiplano, a derivada de u1 em y2 é γ12 (Voigt 5) e em y3 é γ13
-   (Voigt 4). O código antigo gravava as duas trocadas nas linhas e colunas de
+   (Voigt 4). O núcleo TypeScript grava as duas trocadas nas linhas e colunas de
    concentração, de modo que C*[4,4] saía com o valor de G12 e C*[5,5] com o de G13
-   (G12 e G13 trocados nas propriedades). Para fases isotrópicas, o C* novo é o antigo
-   com as linhas e colunas 4 e 5 permutadas; com fases ortotrópicas, o antigo mistura
+   (G12 e G13 trocados nas propriedades). Para fases isotrópicas, o C* deste núcleo é o
+   do TypeScript com as linhas e colunas 4 e 5 permutadas; com fases ortotrópicas, o
+   TypeScript mistura
    C1313 e C1212 e não tem conserto por permutação.
 """
 
@@ -89,6 +94,7 @@ class Resultado:
     n_faces: int
     tempo_s: float
     concentracao: np.ndarray  # (ne, 6, 6) matrizes de concentração por subvolume
+    detalhe: dict | None = None  # passo a passo de um subvolume (ver `homogeneizar(detalhe=q)`)
 
 
 def constantes_engenharia(C: np.ndarray) -> dict:
@@ -137,8 +143,14 @@ def _montar_vetor(LM, fe, n, manter):
     return out
 
 
-def homogeneizar(malha: Malha, faces_repetidas: str = "ts") -> Resultado:
+def homogeneizar(malha: Malha, faces_repetidas: str = "ts", detalhe: int | None = None) -> Resultado:
     """Calcula C* da célula unitária.
+
+    detalhe:
+        None (padrão) — só o resultado.
+        q (índice base 0 de um subvolume) — guarda também os valores intermediários
+        desse subvolume e os dados globais da solução em `Resultado.detalhe` (passo a
+        passo da formulação; ver `_detalhar`). Não muda nenhuma conta.
 
     faces_repetidas:
         "ts"    — reproduz o código TypeScript: se um subvolume cita a mesma face duas
@@ -152,6 +164,8 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts") -> Resultado:
     t0 = time.perf_counter()
 
     ne = malha.n_subvolumes
+    if detalhe is not None and not 0 <= detalhe < ne:
+        raise ValueError(f"subvolume {detalhe} fora da malha (0 a {ne - 1})")
     nf = malha.n_faces
 
     # ---- materiais por subvolume
@@ -328,6 +342,18 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts") -> Resultado:
     Cstar = np.einsum("e,eij,ejk->ik", area / area_total, C, Conc)
 
     tempo = time.perf_counter() - t0
+    det = None
+    if detalhe is not None:
+        q = detalhe
+        det = _detalhar(
+            q=q, malha=malha, C=C, xy=xy, y=y, a=(a1[q], a3[q], a4[q], a6[q], a7[q]), JInv=JInv[q],
+            area=area, L=L[q], nx=nx[q], ny=ny[q], phiIn=phiIn[q], thetaIn=thetaIn[q],
+            phiOut=phiOut[q], thetaOut=thetaOut[q], CInRed=CInRed[q], C55=C55[q], C44=C44[q],
+            BbIn=BbIn[q], BbOut=BbOut[q], AbIn=AbIn[q], AbOut=AbOut[q], KeIn=KeIn[q], KeOut=KeOut[q],
+            t0In=t0In[q], t0Out=t0Out[q], F=F[q], uIn=uIn[q], uOut=uOut[q], W=W[q], W1=W1[q],
+            Conc=Conc, KgIn=KgIn, KgOut=KgOut, livresIn=livresIn, livresOut=livresOut,
+            Cstar=Cstar,
+        )
     return Resultado(
         C=Cstar,
         propriedades=constantes_engenharia(Cstar),
@@ -335,4 +361,68 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts") -> Resultado:
         n_faces=nf,
         tempo_s=tempo,
         concentracao=Conc,
+        detalhe=det,
     )
+
+
+def _detalhar(*, q, malha, C, xy, y, a, JInv, area, L, nx, ny, phiIn, thetaIn, phiOut, thetaOut,
+              CInRed, C55, C44, BbIn, BbOut, AbIn, AbOut, KeIn, KeOut, t0In, t0Out, F, uIn, uOut,
+              W, W1, Conc, KgIn, KgOut, livresIn, livresOut, Cstar) -> dict:
+    """Valores intermediários para o passo a passo da formulação (Gattu et al., 2008).
+
+    Tudo como o núcleo calcula, inclusive o y3 espelhado (`y = -y_arquivo`): por isso
+    A4, A6, A7 e a área podem sair com o sinal trocado em relação ao artigo. Matrizes
+    de rigidez na notação de Voigt do núcleo [11, 22, 33, 23, 13, 12]. Índices de
+    subvolume e de face devolvidos em base 1, como no .fvt.
+    """
+    a1, a3, a4, a6, a7 = (float(v) for v in a)
+    ne = len(area)
+    area_total = float(area.sum())
+    mat = malha.elem_material
+    fr = np.zeros(len(malha.materiais))
+    np.add.at(fr, mat, area / area_total)
+    rotulo = lambda k: (getattr(malha.materiais[k], "rotulo", "") or f"Material {k + 1}")  # noqa: E731
+    return {
+        "q": q + 1,
+        "material": int(mat[q]),
+        "rotulo": rotulo(int(mat[q])),
+        "materiais": [
+            {"rotulo": rotulo(k), "C": malha.materiais[k].rigidez(), "fracao": float(fr[k])}
+            for k in range(len(malha.materiais))
+        ],
+        # geometria (calcDB)
+        "vertices": xy[q],  # (4, 2) como no arquivo: y2, y3
+        "vertices_nucleo": np.stack([xy[q, :, 0], y[q]], axis=1),  # y3 espelhado
+        "A1": a1, "A3": a3, "A4": a4, "A6": a6, "A7": a7,
+        "Jinv": JInv,
+        "area": float(area[q]),
+        "area_total": area_total,
+        "peso": float(area[q] / area_total),
+        "L": L, "n2": nx, "n3": ny,
+        "faces": F + 1,
+        # material
+        "C": C[q], "Cin": CInRed, "Cout": np.array([[C55, 0.0], [0.0, C44]]),
+        # Φ, Θ, B̄, Ā, K (calcPhiTheta, calcLocal)
+        "Phi_in": phiIn, "Theta_in": thetaIn, "Phi_out": float(phiOut), "Theta_out": thetaOut,
+        "Bbar_in": BbIn, "Bbar_out": BbOut, "Abar_in": AbIn, "Abar_out": AbOut,
+        "K_in": KeIn, "K_out": KeOut,
+        # forças dos casos de deformação (calcForces): t̂ = NCε̄ + Kû
+        "NC_in": t0In, "NC_out": t0Out,
+        # montagem e solução (calcDof, calcConc)
+        "global": {
+            "n_subvolumes": ne,
+            "n_faces": int(malha.n_faces),
+            "gl_in": int(KgIn.shape[0]), "gl_out": int(KgOut.shape[0]),
+            "livres_in": int(len(livresIn)), "livres_out": int(len(livresOut)),
+            "nnz_in": int(KgIn.nnz), "nnz_out": int(KgOut.nnz),
+        },
+        "u_in": uIn, "u_out": uOut, "W_in": W, "W_out": W1,
+        # concentração e homogeneização (calcConc, homogenize)
+        "A": Conc[q],
+        "CA": C[q] @ Conc[q],
+        "A_diag": np.diagonal(Conc, axis1=1, axis2=2),  # (ne, 6): todos os subvolumes
+        "areas": area,
+        "materiais_sv": mat,
+        "Cstar": Cstar,
+        "Sstar": np.linalg.inv(Cstar),
+    }

@@ -3,7 +3,7 @@
 Para cada resultado em casos/regressao/referencia_ts/, roda o núcleo Python na mesma
 malha (.json do gerador ou, se não houver, .fvt) e compara C*.
 
-Desde a A05, o núcleo Python corrige a troca de γ12 e γ13 do código TS no problema
+O núcleo Python corrige a troca de γ12 e γ13 do código TS no problema
 antiplano (ver o docstring de nucleo.py). Como todas as malhas de regressão têm fases
 isotrópicas, o C* correto é o do TS com as linhas e colunas 4 e 5 (Voigt 13 e 12)
 permutadas, e G12 e G13 trocam de lugar. A comparação aplica essa permutação à
