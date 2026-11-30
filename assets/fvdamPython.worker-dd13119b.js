@@ -1,7 +1,7 @@
-var C=`"""FVDAM 2D homogenization (Python port of the TypeScript core in ../src/app/Home)."""
+var x=`"""FVDAM 2D homogenization (Python port of the TypeScript core in ../src/app/Home)."""
 
 __version__ = "0.1.0.dev0"
-`,x=`"""Uso: python -m fvdam <malha.json|malha.fvt> [--saida resultado.json] [--faces-repetidas ts|somar]"""
+`,C=`"""Uso: python -m fvdam <malha.json|malha.fvt> [--saida resultado.json] [--faces-repetidas ts|somar]"""
 
 import argparse
 import json
@@ -494,7 +494,142 @@ def para_fvt(malha: Malha) -> str:\r
         L += [f"{k}\\t{f}\\t{g}\\t0" for k, (f, g) in enumerate(fora, start=1)]\r
     L += ["", "%END"]\r
     return "\\n".join(L)\r
-`,b=`"""Leitura de malhas FVDAM 2D: arquivos .fvt e projetos .json do gerador de malhas.\r
+`,b=`"""Estudo de convergência de malha: análise de uma sequência de malhas refinadas.
+
+Recebe as constantes de engenharia de malhas cada vez mais finas (cada uma com o
+parâmetro de refinamento multiplicado por \`razao\`, em geral 2: n, 2n, 4n...) e devolve,
+por constante:
+
+- a variação relativa em relação à malha anterior;
+- a malha convergida: a primeira cuja passagem para a seguinte muda todas as constantes
+  menos que o critério (a seguinte só confirma);
+- a ordem observada p e o valor extrapolado de Richardson, pelo trio de malhas que
+  termina na convergida (ou pelas três últimas, se nenhuma convergiu); a faixa de p
+  resumida usa só as constantes que ainda mudam de forma relevante (≥ critério/10);
+- a diferença de cada malha para o valor extrapolado;
+- indicadores de simetria (E2/E3, G12/G13 e isotropia transversal no plano), que só
+  têm sentido quando a célula tem essa simetria.
+
+Com três malhas de razão r e erro ≈ C·h^p:
+    p = ln(|v2 − v1| / |v3 − v2|) / ln r,    v_ext = v3 + (v3 − v2) / (r^p − 1).
+Se a constante quase não muda (diferenças abaixo do ruído numérico) ou oscila (as duas
+diferenças com sinais opostos), p não é definido e o extrapolado é o valor da malha
+mais fina do trio.
+"""
+
+from __future__ import annotations
+
+import math
+
+# ordem de exibição; nomes das chaves de \`Resultado.propriedades\`
+CONSTANTES = ["E11", "E22", "E33", "G23", "G13", "G12", "v23", "v13", "v12"]
+
+# diferenças abaixo disto (relativas ao valor) são ruído de arredondamento
+_RUIDO = 1e-10
+
+
+def _rel(novo: float, antigo: float) -> float:
+    base = abs(antigo)
+    return (novo - antigo) / base if base > 0 else (novo - antigo)
+
+
+def _richardson(v1: float, v2: float, v3: float, razao: float):
+    """(p, extrapolado) por três valores sucessivos; p = None quando não se aplica."""
+    escala = max(abs(v1), abs(v2), abs(v3), 1e-300)
+    d1, d2 = v2 - v1, v3 - v2
+    if abs(d1) <= _RUIDO * escala or abs(d2) <= _RUIDO * escala or d1 * d2 < 0:
+        return None, v3
+    p = math.log(abs(d1) / abs(d2)) / math.log(razao)
+    if not (p > 0) or not math.isfinite(p):
+        return None, v3
+    return p, v3 + d2 / (razao**p - 1)
+
+
+def analisar(malhas: list[dict], criterio: float = 1e-3, razao: float = 2.0) -> dict:
+    """Analisa uma sequência de malhas.
+
+    malhas: em ordem de refinamento, cada uma {"nivel": n, "n_subvolumes": int,
+    "propriedades": {"E11": ..., ...}} (as chaves extras são ignoradas).
+    criterio: variação relativa máxima entre malhas sucessivas (1e-3 = 0,1%).
+    """
+    if criterio <= 0:
+        raise ValueError("O critério deve ser positivo.")
+    if razao <= 1:
+        raise ValueError("A razão de refinamento deve ser maior que 1.")
+    valores = [[float(m["propriedades"][c]) for c in CONSTANTES] for m in malhas]
+    k = len(valores)
+
+    variacao: list[dict | None] = [None]
+    maior: list[dict | None] = [None]
+    for i in range(1, k):
+        d = {c: _rel(valores[i][j], valores[i - 1][j]) for j, c in enumerate(CONSTANTES)}
+        variacao.append(d)
+        pior = max(CONSTANTES, key=lambda c: abs(d[c]))
+        maior.append({"constante": pior, "valor": d[pior]})
+
+    convergida = None
+    for i in range(k - 1):
+        if abs(maior[i + 1]["valor"]) < criterio:
+            convergida = i
+            break
+
+    trio = None
+    if k >= 3:
+        fim = convergida if convergida is not None and convergida >= 2 else k - 1
+        trio = [fim - 2, fim - 1, fim]
+
+    ordem: dict[str, float | None] = {}
+    extrapolado: dict[str, float] | None = None
+    if trio is not None:
+        extrapolado = {}
+        for j, c in enumerate(CONSTANTES):
+            p, ext = _richardson(*(valores[i][j] for i in trio), razao)
+            ordem[c] = p
+            extrapolado[c] = ext
+
+    dif_extrapolado = None
+    if extrapolado is not None:
+        dif_extrapolado = [
+            {c: _rel(valores[i][j], extrapolado[c]) for j, c in enumerate(CONSTANTES)} for i in range(k)
+        ]
+
+    simetria = []
+    for m in malhas:
+        p = m["propriedades"]
+        g23_ti = p["E22"] / (2 * (1 + p["v23"]))
+        simetria.append(
+            {
+                "E22/E33": p["E22"] / p["E33"] - 1,
+                "G12/G13": p["G12"] / p["G13"] - 1,
+                "G23 isotropia transversal": p["G23"] / g23_ti - 1,
+            }
+        )
+
+    # faixa de p só nas constantes que ainda mudam de forma relevante no trio (variação no
+    # último passo ≥ critério/10): nas que quase não mudam, p vem do arredondamento
+    relevantes = []
+    if trio is not None:
+        ultima = variacao[trio[2]]
+        relevantes = [c for c in CONSTANTES if ordem.get(c) is not None and abs(ultima[c]) >= criterio / 10]
+    ps = [ordem[c] for c in relevantes]
+    return {
+        "constantes": CONSTANTES,
+        "criterio": criterio,
+        "razao": razao,
+        "niveis": [m.get("nivel") for m in malhas],
+        "n_subvolumes": [int(m.get("n_subvolumes", 0)) for m in malhas],
+        "variacao": variacao,
+        "maior_variacao": maior,
+        "convergida": convergida,
+        "trio": trio,
+        "ordem": ordem,
+        "ordem_faixa": [min(ps), max(ps)] if ps else None,
+        "ordem_relevantes": relevantes,
+        "extrapolado": extrapolado,
+        "dif_extrapolado": dif_extrapolado,
+        "simetria": simetria,
+    }
+`,E=`"""Leitura de malhas FVDAM 2D: arquivos .fvt e projetos .json do gerador de malhas.\r
 \r
 O leitor de .fvt reproduz o \`parseFile\` do app TypeScript (src/app/Home), inclusive\r
 nos detalhes que afetam o resultado:\r
@@ -978,7 +1113,7 @@ def verificar_ortotropia_alinhada(C, rotulo: str = "", rtol: float = 1e-10) -> n
     if np.linalg.eigvalsh(C).min() <= 0:\r
         raise ValueError(f"Matriz de rigidez{nome} não é positiva definida.")\r
     return C\r
-`,E=`"""Núcleo FVDAM 2D (teoria de volumes finitos paramétrica, subvolumes quadrilaterais).\r
+`,O=`"""Núcleo FVDAM 2D (teoria de volumes finitos paramétrica, subvolumes quadrilaterais).\r
 \r
 Tradução do núcleo TypeScript (src/app/Home: calcConsts, getElements/calcDB,\r
 calcPhiTheta, calcStiffness, calcConc, homogenize), com a mesma formulação e a mesma\r
@@ -1454,117 +1589,129 @@ def _detalhar(*, q, malha, C, xy, y, a, JInv, area, L, nx, ny, phiIn, thetaIn, p
         "Cstar_nucleo": Cstar_nucleo,\r
         "Sstar": np.linalg.inv(Cstar),\r
     }\r
-`,O=`"""Ponto de entrada para rodar o núcleo fora do disco (ex.: no navegador, via Pyodide).\r
-\r
-Recebe a malha como texto e devolve só tipos simples (dict, list, float, int, str),\r
-que atravessam a fronteira Python ↔ JavaScript sem conversão especial.\r
-"""\r
-\r
-from __future__ import annotations\r
-\r
-import json\r
-import platform\r
-import sys\r
-\r
-import numpy as np\r
-import scipy\r
-\r
-from . import __version__\r
-from .malha import gerar_fvt, ler_fvt_texto\r
-from .nucleo import homogeneizar\r
-\r
-\r
-def homogeneizar_texto(texto: str, formato: str = "fvt", faces_repetidas: str = "somar") -> dict:\r
-    """Homogeneíza uma célula dada como texto de \`.fvt\` ou de \`.json\` do gerador.\r
-\r
-    Devolve um dict com C* (6×6, Voigt 11, 22, 33, 23, 13, 12), as constantes de\r
-    engenharia, o tamanho da malha, o tempo do núcleo e as versões usadas.\r
-    """\r
-    if formato == "fvt":\r
-        malha = ler_fvt_texto(texto)\r
-    elif formato == "json":\r
-        malha = ler_fvt_texto(gerar_fvt(json.loads(texto)))\r
-    else:\r
-        raise ValueError("formato deve ser 'fvt' ou 'json'")\r
-    res = homogeneizar(malha, faces_repetidas=faces_repetidas)\r
-    return {\r
-        "C": res.C.tolist(),\r
-        "propriedades": {k: float(v) for k, v in res.propriedades.items()},\r
-        "n_subvolumes": int(res.n_subvolumes),\r
-        "n_faces": int(res.n_faces),\r
-        "tempo_s": float(res.tempo_s),\r
-        "versoes": versoes(),\r
-    }\r
-\r
-\r
-def _simples(x):\r
-    """numpy → tipos simples (listas, float, int), recursivo."""\r
-    if isinstance(x, dict):\r
-        return {k: _simples(v) for k, v in x.items()}\r
-    if isinstance(x, (list, tuple)):\r
-        return [_simples(v) for v in x]\r
-    if isinstance(x, np.ndarray):\r
-        return x.tolist()\r
-    if isinstance(x, np.integer):\r
-        return int(x)\r
-    if isinstance(x, np.floating):\r
-        return float(x)\r
-    return x\r
-\r
-\r
-def passo_a_passo_texto(texto: str, subvolume: int = 1, formato: str = "fvt", faces_repetidas: str = "somar") -> dict:\r
-    """Valores intermediários da formulação para o passo a passo do app.\r
-\r
-    subvolume: número do subvolume em foco, base 1 (como no .fvt). Devolve o dict de\r
-    \`Resultado.detalhe\` (ver \`nucleo._detalhar\`) em tipos simples, mais o tempo.\r
-    """\r
-    malha = _ler(texto, formato)\r
-    res = homogeneizar(malha, faces_repetidas=faces_repetidas, detalhe=int(subvolume) - 1)\r
-    saida = _simples(res.detalhe)\r
-    saida["tempo_s"] = float(res.tempo_s)\r
-    return saida\r
-\r
-\r
-def _ler(texto: str, formato: str):\r
-    if formato == "fvt":\r
-        return ler_fvt_texto(texto)\r
-    if formato == "json":\r
-        return ler_fvt_texto(gerar_fvt(json.loads(texto)))\r
-    raise ValueError("formato deve ser 'fvt' ou 'json'")\r
-\r
-\r
-def malha_ajustada(especificacao: str) -> dict:\r
-    """Malha ajustada ao contorno para o modelador do app (método "fitted" das inclusões).\r
-\r
-    especificacao (JSON): {"largura", "altura", "n", "idsMateriais": [...],\r
-    "materialFora": id, "inclusoes": [{"cx", "cy", "raio", "material": id}, ...]}.\r
-    Devolve as chaves de malha do .json do modelador (ver \`ajustada.para_json\`), mais\r
-    \`n_subvolumes\` e \`fracoes\` (fração de área por id de material).\r
-    """\r
-    from .ajustada import celula_de_inclusoes, fracoes, para_json\r
-    from .malha import Material\r
-\r
-    e = json.loads(especificacao)\r
-    ids = list(e["idsMateriais"])\r
-    indice = {m: k for k, m in enumerate(ids)}\r
-    if e["materialFora"] not in indice or any(i["material"] not in indice for i in e["inclusoes"]):\r
-        raise ValueError("Escolha o material da matriz e de cada inclusão.")\r
-    materiais = [Material(id=k + 1, E=1.0, nu=0.0) for k in range(len(ids))]  # só a malha importa aqui\r
-    inclusoes = [dict(cx=i["cx"], cy=i["cy"], raio=i["raio"], material=indice[i["material"]]) for i in e["inclusoes"]]\r
-    malha = celula_de_inclusoes(e["largura"], e["altura"], inclusoes, indice[e["materialFora"]], materiais, n=int(e["n"]))\r
-    saida = para_json(malha, ids)\r
-    saida["n_subvolumes"] = int(malha.n_subvolumes)\r
-    saida["fracoes"] = {ids[k]: float(f) for k, f in enumerate(fracoes(malha))}\r
-    return saida\r
-\r
-\r
-def versoes() -> dict:\r
-    return {\r
-        "fvdam": __version__,\r
-        "python": platform.python_version(),\r
-        "numpy": np.__version__,\r
-        "scipy": scipy.__version__,\r
-        "plataforma": sys.platform,\r
-    }\r
-`;const c="314.0.8",d=`https://cdn.jsdelivr.net/pyodide/v${c}/full/`,t="/home/pyodide",A=Object.assign({"/python/src/fvdam/__init__.py":C,"/python/src/fvdam/__main__.py":x,"/python/src/fvdam/ajustada.py":y,"/python/src/fvdam/malha.py":b,"/python/src/fvdam/material.py":I,"/python/src/fvdam/nucleo.py":E,"/python/src/fvdam/web.py":O}),o=self;let i=null,v=!1,m=0,f=!1;async function k(){const{loadPyodide:a}=await import(`${d}pyodide.mjs`),r=await a({indexURL:d});await r.loadPackage(["numpy","scipy"]),r.FS.mkdirTree(`${t}/fvdam`);for(const[n,e]of Object.entries(A))r.FS.writeFile(`${t}/fvdam/${n.split("/").pop()}`,e);return r.runPython(`import sys
-if "${t}" not in sys.path: sys.path.insert(0, "${t}")`),{web:r.pyimport("fvdam.web")}}function _(){if(i===null){const a=performance.now();i=k().then(r=>(v=!0,m=performance.now()-a,r)).catch(r=>{throw i=null,new Error(`Could not load Python (Pyodide ${c}) from ${d}. Check the internet connection or use the TypeScript core. Details: ${r}`)})}return i}const h=a=>a instanceof Error?a.message:String(a);o.onmessage=async a=>{const r=a.data,{id:n}=r;if(r.tipo==="preparar"){try{await _(),o.postMessage({id:n,tipo:"pronto",tempo_carga_ms:m})}catch(e){o.postMessage({id:n,tipo:"erro",erro:h(e)})}return}try{v||o.postMessage({id:n,tipo:"etapa",etapa:"carregando"});const{web:e}=await _();o.postMessage({id:n,tipo:"etapa",etapa:"executando"});const u=performance.now();if(r.tipo==="malha"){const s=e.malha_ajustada(r.especificacao),l=s.toJs({dict_converter:Object.fromEntries});s.destroy(),o.postMessage({id:n,tipo:"resultado",resultado:{...l,tempo_ms:performance.now()-u}});return}if(r.tipo==="passos"){const s=e.passo_a_passo_texto(r.texto,r.subvolume),l=s.toJs({dict_converter:Object.fromEntries});s.destroy(),o.postMessage({id:n,tipo:"resultado",resultado:l});return}const p=e.homogeneizar_texto(r.texto,r.formato),g=p.toJs({dict_converter:Object.fromEntries});p.destroy(),o.postMessage({id:n,tipo:"resultado",resultado:{...g,tempo_total_ms:performance.now()-u,tempo_carga_ms:f?0:m,pyodide:c}}),f=!0}catch(e){o.postMessage({id:n,tipo:"erro",erro:h(e)})}};
+`,A=`"""Ponto de entrada para rodar o núcleo fora do disco (ex.: no navegador, via Pyodide).
+
+Recebe a malha como texto e devolve só tipos simples (dict, list, float, int, str),
+que atravessam a fronteira Python ↔ JavaScript sem conversão especial.
+"""
+
+from __future__ import annotations
+
+import json
+import platform
+import sys
+
+import numpy as np
+import scipy
+
+from . import __version__
+from .malha import gerar_fvt, ler_fvt_texto
+from .nucleo import homogeneizar
+
+
+def homogeneizar_texto(texto: str, formato: str = "fvt", faces_repetidas: str = "somar") -> dict:
+    """Homogeneíza uma célula dada como texto de \`.fvt\` ou de \`.json\` do gerador.
+
+    Devolve um dict com C* (6×6, Voigt 11, 22, 33, 23, 13, 12), as constantes de
+    engenharia, o tamanho da malha, o tempo do núcleo e as versões usadas.
+    """
+    if formato == "fvt":
+        malha = ler_fvt_texto(texto)
+    elif formato == "json":
+        malha = ler_fvt_texto(gerar_fvt(json.loads(texto)))
+    else:
+        raise ValueError("formato deve ser 'fvt' ou 'json'")
+    res = homogeneizar(malha, faces_repetidas=faces_repetidas)
+    return {
+        "C": res.C.tolist(),
+        "propriedades": {k: float(v) for k, v in res.propriedades.items()},
+        "n_subvolumes": int(res.n_subvolumes),
+        "n_faces": int(res.n_faces),
+        "tempo_s": float(res.tempo_s),
+        "versoes": versoes(),
+    }
+
+
+def _simples(x):
+    """numpy → tipos simples (listas, float, int), recursivo."""
+    if isinstance(x, dict):
+        return {k: _simples(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_simples(v) for v in x]
+    if isinstance(x, np.ndarray):
+        return x.tolist()
+    if isinstance(x, np.integer):
+        return int(x)
+    if isinstance(x, np.floating):
+        return float(x)
+    return x
+
+
+def passo_a_passo_texto(texto: str, subvolume: int = 1, formato: str = "fvt", faces_repetidas: str = "somar") -> dict:
+    """Valores intermediários da formulação para o passo a passo do app.
+
+    subvolume: número do subvolume em foco, base 1 (como no .fvt). Devolve o dict de
+    \`Resultado.detalhe\` (ver \`nucleo._detalhar\`) em tipos simples, mais o tempo.
+    """
+    malha = _ler(texto, formato)
+    res = homogeneizar(malha, faces_repetidas=faces_repetidas, detalhe=int(subvolume) - 1)
+    saida = _simples(res.detalhe)
+    saida["tempo_s"] = float(res.tempo_s)
+    return saida
+
+
+def _ler(texto: str, formato: str):
+    if formato == "fvt":
+        return ler_fvt_texto(texto)
+    if formato == "json":
+        return ler_fvt_texto(gerar_fvt(json.loads(texto)))
+    raise ValueError("formato deve ser 'fvt' ou 'json'")
+
+
+def malha_ajustada(especificacao: str) -> dict:
+    """Malha ajustada ao contorno para o modelador do app (método "fitted" das inclusões).
+
+    especificacao (JSON): {"largura", "altura", "n", "idsMateriais": [...],
+    "materialFora": id, "inclusoes": [{"cx", "cy", "raio", "material": id}, ...]}.
+    Devolve as chaves de malha do .json do modelador (ver \`ajustada.para_json\`), mais
+    \`n_subvolumes\` e \`fracoes\` (fração de área por id de material).
+    """
+    from .ajustada import celula_de_inclusoes, fracoes, para_json
+    from .malha import Material
+
+    e = json.loads(especificacao)
+    ids = list(e["idsMateriais"])
+    indice = {m: k for k, m in enumerate(ids)}
+    if e["materialFora"] not in indice or any(i["material"] not in indice for i in e["inclusoes"]):
+        raise ValueError("Escolha o material da matriz e de cada inclusão.")
+    materiais = [Material(id=k + 1, E=1.0, nu=0.0) for k in range(len(ids))]  # só a malha importa aqui
+    inclusoes = [dict(cx=i["cx"], cy=i["cy"], raio=i["raio"], material=indice[i["material"]]) for i in e["inclusoes"]]
+    malha = celula_de_inclusoes(e["largura"], e["altura"], inclusoes, indice[e["materialFora"]], materiais, n=int(e["n"]))
+    saida = para_json(malha, ids)
+    saida["n_subvolumes"] = int(malha.n_subvolumes)
+    saida["fracoes"] = {ids[k]: float(f) for k, f in enumerate(fracoes(malha))}
+    return saida
+
+
+def convergencia_texto(texto: str) -> dict:
+    """Análise de um estudo de convergência de malha (ver \`convergencia.analisar\`).
+
+    texto (JSON): {"malhas": [{"nivel", "n_subvolumes", "propriedades"}, ...],
+    "criterio": 1e-3, "razao": 2}.
+    """
+    from .convergencia import analisar
+
+    e = json.loads(texto)
+    return analisar(e["malhas"], criterio=float(e.get("criterio", 1e-3)), razao=float(e.get("razao", 2.0)))
+
+
+def versoes() -> dict:
+    return {
+        "fvdam": __version__,
+        "python": platform.python_version(),
+        "numpy": np.__version__,
+        "scipy": scipy.__version__,
+        "plataforma": sys.platform,
+    }
+`;const c="314.0.8",d=`https://cdn.jsdelivr.net/pyodide/v${c}/full/`,i="/home/pyodide",T=Object.assign({"/python/src/fvdam/__init__.py":x,"/python/src/fvdam/__main__.py":C,"/python/src/fvdam/ajustada.py":y,"/python/src/fvdam/convergencia.py":b,"/python/src/fvdam/malha.py":E,"/python/src/fvdam/material.py":I,"/python/src/fvdam/nucleo.py":O,"/python/src/fvdam/web.py":A}),e=self;let l=null,h=!1,m=0,f=!1;async function k(){const{loadPyodide:o}=await import(`${d}pyodide.mjs`),n=await o({indexURL:d});await n.loadPackage(["numpy","scipy"]),n.FS.mkdirTree(`${i}/fvdam`);for(const[r,a]of Object.entries(T))n.FS.writeFile(`${i}/fvdam/${r.split("/").pop()}`,a);return n.runPython(`import sys
+if "${i}" not in sys.path: sys.path.insert(0, "${i}")`),{web:n.pyimport("fvdam.web")}}function _(){if(l===null){const o=performance.now();l=k().then(n=>(h=!0,m=performance.now()-o,n)).catch(n=>{throw l=null,new Error(`Could not load Python (Pyodide ${c}) from ${d}. Check the internet connection or use the TypeScript core. Details: ${n}`)})}return l}const v=o=>o instanceof Error?o.message:String(o);e.onmessage=async o=>{const n=o.data,{id:r}=n;if(n.tipo==="preparar"){try{await _(),e.postMessage({id:r,tipo:"pronto",tempo_carga_ms:m})}catch(a){e.postMessage({id:r,tipo:"erro",erro:v(a)})}return}try{h||e.postMessage({id:r,tipo:"etapa",etapa:"carregando"});const{web:a}=await _();e.postMessage({id:r,tipo:"etapa",etapa:"executando"});const u=performance.now();if(n.tipo==="malha"){const s=a.malha_ajustada(n.especificacao),t=s.toJs({dict_converter:Object.fromEntries});s.destroy(),e.postMessage({id:r,tipo:"resultado",resultado:{...t,tempo_ms:performance.now()-u}});return}if(n.tipo==="convergencia"){const s=a.convergencia_texto(n.texto),t=s.toJs({dict_converter:Object.fromEntries});s.destroy(),e.postMessage({id:r,tipo:"resultado",resultado:t});return}if(n.tipo==="passos"){const s=a.passo_a_passo_texto(n.texto,n.subvolume),t=s.toJs({dict_converter:Object.fromEntries});s.destroy(),e.postMessage({id:r,tipo:"resultado",resultado:t});return}const p=a.homogeneizar_texto(n.texto,n.formato),g=p.toJs({dict_converter:Object.fromEntries});p.destroy(),e.postMessage({id:r,tipo:"resultado",resultado:{...g,tempo_total_ms:performance.now()-u,tempo_carga_ms:f?0:m,pyodide:c}}),f=!0}catch(a){e.postMessage({id:r,tipo:"erro",erro:v(a)})}};
