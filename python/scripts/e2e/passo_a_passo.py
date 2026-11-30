@@ -1,4 +1,4 @@
-"""Teste de ponta a ponta da aba "Step by step" dos resultados (A43).
+"""Teste de ponta a ponta da aba "Step by step" dos resultados.
 
 Abre o app (build do Vite) num Chrome headless, carrega `matriz_fibra_orig.fvt` (3 x 3
 subvolumes, fibra no centro; ou --fvt), roda o núcleo Python, abre a aba Step by step e confere: as dez
@@ -73,8 +73,22 @@ with sync_playwright() as p:
     pg.wait_for_timeout(1500)
     pg.set_input_files("input[type=file]", str(FVT))
     pg.wait_for_timeout(1500)
+    # área de análise no lugar do modelo, sem nada abaixo da dobra
+    area_antes = pg.evaluate("""() => ({ analise: !!document.querySelector('.fv-ws'),
+        modelo: getComputedStyle(document.querySelector('.mg')).display !== 'none',
+        sobra: document.documentElement.scrollHeight - window.innerHeight })""")
     pg.get_by_role("button", name="Run FVDAM", exact=True).click()
-    pg.wait_for_timeout(2500)
+    pg.wait_for_selector("#fvdam-results", timeout=15000)
+    pg.wait_for_timeout(500)
+    pg.screenshot(path=str(args.saida / "analise.png"))
+    # etapa do modelo volta ao modelo; Results volta à análise
+    pg.locator(".wb-step", has_text="Mesh").click()
+    pg.wait_for_timeout(300)
+    no_modelo = pg.evaluate("""() => ({ analise: !!document.querySelector('.fv-ws'),
+        modelo: getComputedStyle(document.querySelector('.mg')).display !== 'none' })""")
+    pg.locator(".wb-step", has_text="Results").click()
+    pg.wait_for_selector("#fvdam-results", timeout=5000)
+    atual = pg.locator(".wb-step[aria-current='step']").inner_text()
     pg.get_by_role("tab", name="Step by step").click()
     pg.wait_for_selector("text=Python core ·", timeout=15000)
     pg.wait_for_timeout(800)
@@ -138,6 +152,10 @@ srv.shutdown()
 
 assert not erros, erros
 assert n_celulas == 10, n_celulas
+assert area_antes["analise"] and not area_antes["modelo"], area_antes
+assert area_antes["sobra"] <= 2, f"conteúdo abaixo da dobra: {area_antes['sobra']} px"
+assert no_modelo["modelo"] and not no_modelo["analise"], no_modelo
+assert "Results" in atual, atual
 assert n_erros_tex == 0, f"{n_erros_tex} equações com erro do KaTeX"
 assert cortados == 0, f"{cortados} equações cortadas na vertical"
 assert borda == "1px", borda
@@ -151,6 +169,6 @@ for q, texto in textos.items():
     faltam = [v for v in esperado if v not in texto]
     assert not faltam, f"q = {q}: não achei {faltam} na tela"
     assert "Gattu et al. (2008)" in texto and "nucleo.py" in texto
-print(f"OK ({FVT.name}): 10 células, sem erro do KaTeX nem equação cortada, tabelas com grade, "
+print(f"OK ({FVT.name}): análise no lugar do modelo (sem rolagem da página) e troca pelas etapas; 10 células, sem erro do KaTeX nem equação cortada, tabelas com grade, "
       f"{alvo['total']} termos com tooltip alcançável (C44 incluído), "
       f"lista de símbolos; valores de q = {sorted(textos)} iguais ao pacote; telas em {args.saida}")

@@ -10,6 +10,32 @@ import 'katex/dist/katex.min.css';
 import './StepByStep.css';
 import { PassoAPasso, passoAPassoFvdam } from '/src/app/Home/python/fvdamPython';
 import { GLOSSARY, sym as S } from './stepGlossary';
+import {
+  CasesFigure,
+  ConcentrationMap,
+  ContributionBars,
+  LegendreModes,
+  MappingFigure,
+  MatrixHeatmap,
+  Overview,
+  SparsityFigure,
+  StressFigure
+} from './stepFigures';
+
+// incógnitas da matriz local no plano, na ordem do núcleo
+const DOF_LABELS = [1, 2, 3, 4].flatMap((f) => [`F${'₁₂₃₄'[f - 1]} û′₂`, `F${'₁₂₃₄'[f - 1]} û′₃`]);
+const OVERVIEW = [
+  { n: 1, label: 'Phases' },
+  { n: 2, label: 'Mapping' },
+  { n: 3, label: 'Jacobian' },
+  { n: 4, label: 'Displacement field' },
+  { n: 5, label: 'Local K' },
+  { n: 6, label: 'Global assembly' },
+  { n: 7, label: 'Unit-strain cases' },
+  { n: 8, label: 'Concentration 𝔸' },
+  { n: 9, label: 'C*' },
+  { n: 10, label: 'Constants' }
+];
 
 const PAPER = 'Gattu et al. (2008)';
 const DOI = 'https://doi.org/10.1115/1.2931157';
@@ -170,7 +196,7 @@ function Cell({
   source: ReactNode;
 }) {
   return (
-    <section className="sbs-cell" aria-labelledby={`sbs-${n}`}>
+    <section id={`sbs-cell-${n}`} className="sbs-cell" aria-labelledby={`sbs-${n}`}>
       <div className="sbs-gutter mono" aria-hidden="true">
         [{n}]
       </div>
@@ -296,11 +322,14 @@ const uh = (i: number) => S('uhat', `\\hat{\\mathbf{u}}'^{(${i})}`);
 export default function StepByStep({
   fvtText,
   nSubvolumes,
-  stressUnit
+  stressUnit,
+  phaseColors = []
 }: {
   fvtText: string | undefined;
   nSubvolumes: number;
   stressUnit: string;
+  // cor de cada fase, na ordem dos materiais do .fvt (a mesma do modelador)
+  phaseColors?: string[];
 }) {
   const [q, setQ] = useState(1);
   const [draft, setDraft] = useState('1');
@@ -434,6 +463,8 @@ export default function StepByStep({
         Hover over a term of an equation to see what it is; each step also lists its symbols.
       </p>
 
+      {data && <Overview cells={OVERVIEW} />}
+
       {error && (
         <div role="alert" className="notice notice-warn">
           {error}
@@ -467,6 +498,7 @@ export default function StepByStep({
               tex={`${s.Cin}=\\begin{bmatrix}${s.C22}&${s.C23}&0\\\\${s.C23}&${s.C33}&0\\\\0&0&${s.C44}\\end{bmatrix},\\qquad ${s.Cout}=\\begin{bmatrix}${s.C66}&0\\\\0&${s.C55}\\end{bmatrix}`}
               n="29"
             />
+            <StressFigure />
             <Out>
               <Table
                 head={['Phase', 'Volume fraction v']}
@@ -523,6 +555,14 @@ export default function StepByStep({
               )}}`}
             />
             <Out>
+              <MappingFigure
+                q={d.q}
+                polys={d.poligonos}
+                faces={d.faces}
+                phaseOf={d.materiais_sv}
+                colors={phaseColors}
+                onFocus={go}
+              />
               <Table
                 head={['Vertex p', 'y₂', 'y₃']}
                 rows={d.vertices.map((v, p) => [`${p + 1}`, fmt(v[0]), fmt(v[1])])}
@@ -677,6 +717,7 @@ export default function StepByStep({
                 s.J33
               }^2\\right)`}
             />
+            <LegendreModes />
             <Out>
               <Value
                 tex={`${S('Phi', '\\boldsymbol{\\Phi}_{\\mathrm{in}}')} = ${texMatrix(
@@ -741,6 +782,11 @@ export default function StepByStep({
               <Value
                 tex={`${S('K', `\\mathbf{K}^{(${d.q})}_{\\mathrm{out}}`)} = ${texMatrix(d.K_out)}`}
               />
+              <MatrixHeatmap
+                m={d.K_in}
+                labels={DOF_LABELS}
+                caption={`K⁽${d.q}⁾ in-plane as a colour map (blue negative, red positive); rows and columns are the face unknowns. Hover a cell for its value.`}
+              />
               <More label="Ā and the load term −NC">
                 <Value
                   tex={`${S('Abar', '\\bar{\\mathbf{A}}_{\\mathrm{in}}')} = ${texMatrix(
@@ -800,6 +846,7 @@ export default function StepByStep({
               n="32"
             />
             <Out>
+              <SparsityFigure esp={d.esparsidade} faces={d.faces} />
               <Table
                 head={['Problem', 'Unknowns', 'Free', 'Non-zeros', 'Cases']}
                 rows={[
@@ -853,6 +900,12 @@ export default function StepByStep({
               n="8"
             />
             <Out>
+              <CasesFigure
+                P={d.poligonos[d.q - 1]}
+                uIn={d.u_in}
+                uOut={d.u_out}
+                color={phaseColors[d.material] ?? '#9aa1ad'}
+              />
               <Value
                 tex={`${S('uhat', `\\hat{\\mathbf{u}}'^{(${d.q})}_{\\mathrm{in}}`)} = ${texMatrix(
                   d.u_in
@@ -895,6 +948,7 @@ export default function StepByStep({
               n="33"
             />
             <Out>
+              <ConcentrationMap q={d.q} polys={d.poligonos} aDiag={d.A_diag} onFocus={go} />
               <Value tex={`${S('Abb', `\\mathbb{A}^{(${d.q})}`)} = ${texMatrix(d.A)}`} />
               <Table
                 head={['Diagonal term', 'min', 'max', 'Σ v⁽ᵏ⁾ 𝔸⁽ᵏ⁾']}
@@ -937,6 +991,11 @@ export default function StepByStep({
             />
             <Eq tex={`${s.Cstar}=\\sum_{k=1}^{${s.Nk}} ${s.v}\\,${s.C}\\,${s.Abb}`} n="36" />
             <Out>
+              <ContributionBars
+                contrib={d.contrib_fases}
+                names={d.materiais.map((m) => m.rotulo)}
+                colors={phaseColors}
+              />
               <Value
                 tex={`${S('v', `v^{(${d.q})}`)}\\,${S('C', `\\mathbf{C}^{(${d.q})}`)}${S(
                   'Abb',

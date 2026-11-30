@@ -426,6 +426,7 @@ function ContentView({
                     fvtText={res.fvtText}
                     nSubvolumes={elements.state.length}
                     stressUnit={units.stress}
+                    phaseColors={materials.state.map((_, index) => materialColor(meshData, index))}
                   />
                 </Suspense>
               </div>

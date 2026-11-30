@@ -313,3 +313,134 @@
 .sbs-src code {
   font-family: var(--font-mono);
 }
+
+/* ---------- figuras (stepFigures.tsx) ---------- */
+.sbs-fig {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: 100%;
+  overflow-x: auto;
+}
+.sbs-fig svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  flex: 0 0 auto;
+}
+.sbs-fig figcaption {
+  max-width: 64rem;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+.sbs-fig-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.sbs-fig-wrap {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+.sbs-fig-arrow {
+  color: var(--muted);
+  font-size: 28px;
+}
+.sbs-fig-frame {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.sbs-mode {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+}
+.sbs-clickable {
+  cursor: pointer;
+}
+.sbs-clickable:hover {
+  stroke: #ff6b2c;
+  stroke-width: 1.5;
+}
+.sbs-fig-tabs {
+  align-self: flex-start;
+}
+.sbs-colorbar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+}
+.sbs-colorbar-ramp {
+  display: block;
+  width: 14px;
+  height: 220px;
+  border-radius: 3px;
+}
+.sbs-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+}
+.sbs-legend .swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-right: 4px;
+}
+
+/* visão geral no topo: cada etapa leva à sua célula */
+.sbs-overview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  font-size: var(--text-sm);
+}
+.sbs-overview-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.sbs-overview-arrow {
+  color: var(--muted);
+}
+.sbs-overview a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+.sbs-overview a:hover {
+  background: var(--accent);
+  color: #ffffff;
+}
+.sbs-overview-n {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  opacity: 0.8;
+}
+.sbs-cell {
+  scroll-margin-top: var(--space-3);
+}
+

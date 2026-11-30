@@ -365,6 +365,23 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts", detalhe: int | None 
     )
 
 
+def _esparsidade(K, celulas: int = 160) -> dict:
+    """Posições não nulas de K agrupadas numa grade celulas x celulas (para desenhar)."""
+    n = K.shape[0]
+    B = min(celulas, n)
+    coo = K.tocoo()
+    ij = np.unique(np.stack([coo.row * B // n, coo.col * B // n], axis=1), axis=0)
+    return {"n": int(n), "B": int(B), "celulas": ij}
+
+
+def _contribuicao_por_fase(C, Conc, peso, mat, nmat) -> np.ndarray:
+    """(nmat, 6): diagonal de sum_k v(k) C(k) A(k) somada só nos subvolumes de cada fase."""
+    termo = peso[:, None] * np.einsum("eij,eji->ei", C, Conc)
+    out = np.zeros((nmat, 6))
+    np.add.at(out, mat, termo)
+    return out
+
+
 def _detalhar(*, q, malha, C, xy, y, a, JInv, area, L, nx, ny, phiIn, thetaIn, phiOut, thetaOut,
               CInRed, C55, C44, BbIn, BbOut, AbIn, AbOut, KeIn, KeOut, t0In, t0Out, F, uIn, uOut,
               W, W1, Conc, KgIn, KgOut, livresIn, livresOut, Cstar) -> dict:
@@ -423,6 +440,12 @@ def _detalhar(*, q, malha, C, xy, y, a, JInv, area, L, nx, ny, phiIn, thetaIn, p
         "A_diag": np.diagonal(Conc, axis1=1, axis2=2),  # (ne, 6): todos os subvolumes
         "areas": area,
         "materiais_sv": mat,
+        # figuras: polígonos de todos os subvolumes (coordenadas do arquivo), padrão de
+        # esparsidade da matriz global no plano (em grade) e contribuição de cada fase
+        # para a diagonal de C* (soma da eq. 36 por fase)
+        "poligonos": xy,
+        "esparsidade": _esparsidade(KgIn),
+        "contrib_fases": _contribuicao_por_fase(C, Conc, area / area_total, mat, len(malha.materiais)),
         "Cstar": Cstar,
         "Sstar": np.linalg.inv(Cstar),
     }

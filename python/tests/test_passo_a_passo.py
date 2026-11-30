@@ -63,3 +63,15 @@ def test_texto_serializavel_e_base_1():
 def test_subvolume_fora_da_malha():
     with pytest.raises(ValueError):
         passo_a_passo_texto(FIBRA.read_text(encoding="utf-8"), subvolume=10)
+
+
+def test_dados_das_figuras():
+    m = ler(FIBRA)
+    d = homogeneizar(m, detalhe=0).detalhe
+    C = homogeneizar(m).C
+    # a soma das contribuições das fases é a diagonal de C*
+    np.testing.assert_allclose(d["contrib_fases"].sum(axis=0), np.diag(C), rtol=1e-12)
+    assert d["poligonos"].shape == (m.n_subvolumes, 4, 2)
+    e = d["esparsidade"]
+    assert e["n"] == d["global"]["gl_in"] and len(e["celulas"]) > 0
+    assert e["celulas"].max() < e["B"]

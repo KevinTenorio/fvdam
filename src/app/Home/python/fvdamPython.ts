@@ -170,6 +170,11 @@ export interface PassoAPasso {
   materiais_sv: number[];
   Cstar: M;
   Sstar: M;
+  // figuras: polígonos (coordenadas do arquivo), esparsidade da matriz global no plano
+  // (células não nulas numa grade B x B) e contribuição de cada fase para a diagonal de C*
+  poligonos: number[][][];
+  esparsidade: { n: number; B: number; celulas: number[][] };
+  contrib_fases: M;
   tempo_s: number;
 }
 
