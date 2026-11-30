@@ -1,4 +1,4 @@
-// Viewport da célula unitária em SVG (fase 3 da A40).
+// Viewport da célula unitária em SVG.
 // - Eixos da FVDAM: célula no plano x₂–x₃ (x₂ para a direita, x₃ para cima) e x₁, a direção
 //   contínua, saindo do plano (antes o desenho tinha y para baixo).
 // - Geometria e malha num grupo com a transformação do modelo: o traçado da malha é um
@@ -74,6 +74,7 @@ const LAYERS: { key: keyof IStuffToShow; label: string }[] = [
   { key: 'elementsIds', label: 'Subvolume IDs' },
   { key: 'regionsMaterials', label: 'Materials' },
   { key: 'regionsLabels', label: 'Regions' },
+  { key: 'inclusions', label: 'Inclusions' },
   { key: 'nodesIds', label: 'Nodes' },
   { key: 'facesIds', label: 'Faces' },
   { key: 'borderFacesIds', label: 'Border faces' },
@@ -776,7 +777,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         <span className="mg-toolbar-sep" aria-hidden="true" />
         <span className="mg-toolbar-label">Show</span>
         {LAYERS.map((layer) => {
-          const on = show[layer.key];
+          const on = !!show[layer.key];
           return (
             <button
               key={layer.key}

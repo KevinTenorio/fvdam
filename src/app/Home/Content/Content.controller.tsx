@@ -17,7 +17,8 @@ function ContentController({
   elapsedTime,
   pythonStatus,
   inputStale,
-  onUseAsMaterial
+  onUseAsMaterial,
+  onShowModel
 }: IContentControllerProps) {
   const { meshData }: AppContext = useAppContext();
   return (
@@ -34,6 +35,7 @@ function ContentController({
       pythonStatus={pythonStatus}
       inputStale={inputStale}
       onUseAsMaterial={onUseAsMaterial}
+      onShowModel={onShowModel}
     />
   );
 }

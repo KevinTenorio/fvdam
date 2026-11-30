@@ -41,6 +41,42 @@ def homogeneizar_texto(texto: str, formato: str = "fvt", faces_repetidas: str = 
     }
 
 
+def _simples(x):
+    """numpy → tipos simples (listas, float, int), recursivo."""
+    if isinstance(x, dict):
+        return {k: _simples(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_simples(v) for v in x]
+    if isinstance(x, np.ndarray):
+        return x.tolist()
+    if isinstance(x, np.integer):
+        return int(x)
+    if isinstance(x, np.floating):
+        return float(x)
+    return x
+
+
+def passo_a_passo_texto(texto: str, subvolume: int = 1, formato: str = "fvt", faces_repetidas: str = "ts") -> dict:
+    """Valores intermediários da formulação para o passo a passo do app.
+
+    subvolume: número do subvolume em foco, base 1 (como no .fvt). Devolve o dict de
+    `Resultado.detalhe` (ver `nucleo._detalhar`) em tipos simples, mais o tempo.
+    """
+    malha = _ler(texto, formato)
+    res = homogeneizar(malha, faces_repetidas=faces_repetidas, detalhe=int(subvolume) - 1)
+    saida = _simples(res.detalhe)
+    saida["tempo_s"] = float(res.tempo_s)
+    return saida
+
+
+def _ler(texto: str, formato: str):
+    if formato == "fvt":
+        return ler_fvt_texto(texto)
+    if formato == "json":
+        return ler_fvt_texto(gerar_fvt(json.loads(texto)))
+    raise ValueError("formato deve ser 'fvt' ou 'json'")
+
+
 def malha_ajustada(especificacao: str) -> dict:
     """Malha ajustada ao contorno para o modelador do app (método "fitted" das inclusões).
 

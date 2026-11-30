@@ -1,4 +1,4 @@
-"""Teste de ponta a ponta do modelador com a malha ajustada ao contorno (A42).
+"""Teste de ponta a ponta do modelador com a malha ajustada ao contorno.
 
 Abre o app (build do Vite) num Chrome headless, carrega um modelo hexagonal (duas inclusões,
 método "fitted"), gera a malha ajustada, salva o .json, exporta o .fvt, envia à FVDAM e roda

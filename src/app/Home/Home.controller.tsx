@@ -175,6 +175,7 @@ function HomeController() {
         ...res.propriedades,
         Ch: math.matrix(res.C),
         core: 'python',
+        fvtText: inputText,
         coreDetails:
           `fvdam ${v.fvdam} · Python ${v.python} · NumPy ${v.numpy} · SciPy ${v.scipy} · Pyodide ${res.pyodide}` +
           (res.tempo_carga_ms > 0

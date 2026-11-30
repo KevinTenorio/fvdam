@@ -16,7 +16,8 @@ const fontes = import.meta.glob('/python/src/fvdam/*.py', { as: 'raw', eager: tr
 type Pedido =
   | { id: number; tipo: 'preparar' }
   | { id: number; tipo: 'executar'; texto: string; formato: 'fvt' | 'json' }
-  | { id: number; tipo: 'malha'; especificacao: string };
+  | { id: number; tipo: 'malha'; especificacao: string }
+  | { id: number; tipo: 'passos'; texto: string; subvolume: number };
 
 // tipos mínimos do Pyodide usados aqui
 interface PyProxy {
@@ -104,6 +105,14 @@ ctx.onmessage = async (ev) => {
         tipo: 'resultado',
         resultado: { ...malha, tempo_ms: performance.now() - t1 }
       });
+      return;
+    }
+    if (pedido.tipo === 'passos') {
+      // passo a passo da formulação para um subvolume (fvdam.web.passo_a_passo_texto)
+      const proxyPassos: PyProxy = web.passo_a_passo_texto(pedido.texto, pedido.subvolume);
+      const passos = proxyPassos.toJs({ dict_converter: Object.fromEntries });
+      proxyPassos.destroy();
+      ctx.postMessage({ id, tipo: 'resultado', resultado: passos });
       return;
     }
     const proxy: PyProxy = web.homogeneizar_texto(pedido.texto, pedido.formato);

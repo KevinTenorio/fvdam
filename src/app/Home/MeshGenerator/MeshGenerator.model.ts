@@ -1,3 +1,4 @@
+import { ReactNode } from 'react';
 // No model ficam as definições de types e interfaces do componente
 import { IState } from '/src/index.model';
 import { TemplateModel } from './templates';
@@ -36,6 +37,8 @@ export interface IMeshGeneratorViewProps {
   validation: IMeshValidation;
   sendToFvdam: () => void;
   applyTemplate: (model: TemplateModel, label: string) => void;
+  // apaga regiões, inclusões e malha (mantém célula, materiais e contorno; Ctrl+Z desfaz)
+  clearCell: () => void;
   history: { undo: boolean; redo: boolean; undoAction: () => void; redoAction: () => void };
   autosave: {
     pending: IAutosave | null;
@@ -45,6 +48,7 @@ export interface IMeshGeneratorViewProps {
   };
   // fromFile: a FVDAM tem um .fvt aberto direto, não a malha deste editor
   solve: ISolveStatus & { stale: boolean; fromFile: boolean };
+  workspace: IWorkspace;
 }
 
 // estado da FVDAM visto pelo editor (vem do Home)
@@ -135,6 +139,15 @@ export interface IMeshGeneratorControllerProps {
   parseFile: (fileStr: string) => void;
   solve: ISolveStatus;
   onSolveStale: (stale: boolean) => void;
+  workspace: IWorkspace;
+}
+
+// área de trabalho do workbench: o modelo (barra lateral + viewport) ou a análise
+// (célula, fases, solver e resultados), trocadas pela barra de etapas
+export interface IWorkspace {
+  mode: 'model' | 'analysis';
+  set: (mode: 'model' | 'analysis') => void;
+  analysis: ReactNode;
 }
 
 export interface IMeshMaterial {
@@ -174,4 +187,6 @@ export interface IStuffToShow {
   borderFacesIds: boolean;
   regionsMaterials: boolean;
   supports: boolean;
+  // contornos das inclusões definidas no editor "Circles…" (opcional: estados antigos não têm)
+  inclusions?: boolean;
 }

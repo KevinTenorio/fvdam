@@ -1,6 +1,6 @@
 // Inclusão circular (extraída do generateCircle do controller, sem mudar a conta) e
-// modelos prontos de célula unitária. Os valores padrão dos modelos vêm dos modelos do
-// próprio Kevin na regressão (alvenaria_1, matriz_fibra_7, frcm_alvenaria_1mm); todos são editáveis.
+// modelos prontos de célula unitária. Os valores padrão vêm das malhas de regressão
+// (python/casos/regressao: alvenaria_1, matriz_fibra_7, frcm_alvenaria_1mm); todos são editáveis.
 import { IMeshMaterial, IMeshRegion } from './MeshGenerator.model';
 import generateUuid from '/src/commons/generateUuid';
 import { IInclusionSetup } from './inclusions';

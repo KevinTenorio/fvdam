@@ -118,7 +118,7 @@ from fvdam.ajustada import celula_de_inclusoes, para_json  # noqa: E402
 
 
 def test_inclusoes_do_editor_no_arranjo_hexagonal():
-    """Duas inclusões (centro e canto, fração 0,3 cada), como o modelo do Kevin no app."""
+    """Duas inclusões (centro e canto, fração 0,3 cada), como um modelo montado no editor de inclusões do app."""
     H = math.sqrt(3)
     r = math.sqrt(0.3 * H / math.pi)
     m = celula_de_inclusoes(1, H, [dict(cx=0.5, cy=H / 2, raio=r, material=0), dict(cx=0, cy=0, raio=r, material=0)],

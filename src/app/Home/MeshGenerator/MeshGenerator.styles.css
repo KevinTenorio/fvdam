@@ -583,6 +583,16 @@
   border-color: var(--border);
 }
 
+/* etapa cuja área está aberta (Solve/Results: área de análise) */
+.wb-step[aria-current='step'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.wb-step[aria-current='step'] .wb-step-label {
+  color: var(--accent-ink);
+}
+
 .wb-step-label {
   font-weight: 600;
 }

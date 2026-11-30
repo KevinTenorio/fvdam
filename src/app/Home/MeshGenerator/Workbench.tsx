@@ -1,4 +1,4 @@
-// Barra de etapas e console do workbench (fase 3 da A40).
+// Barra de etapas e console do workbench.
 import { useEffect, useRef, useState } from 'react';
 import { ConsoleMessage } from '/src/app/App.context';
 
@@ -9,6 +9,8 @@ export interface Step {
   label: string;
   state: StepState;
   detail: string;
+  // etapa cuja área está aberta (Solve/Results abrem a área de análise)
+  current?: boolean;
   onClick?: () => void;
 }
 
@@ -77,6 +79,7 @@ export function StepBar({ steps }: { steps: Step[] }) {
               type="button"
               className="wb-step"
               data-state={step.state}
+              aria-current={step.current ? 'step' : undefined}
               onClick={step.onClick}
               title={`${step.label}: ${step.detail}`}
             >

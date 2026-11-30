@@ -110,6 +110,82 @@ export function gerarMalhaAjustada(
   });
 }
 
+// Passo a passo da formulação (fvdam.web.passo_a_passo_texto): valores intermediários
+// do subvolume em foco (base 1) e dados globais. Roda o núcleo de novo (milissegundos
+// depois que o runtime está carregado), então trocar de subvolume é só pedir outra vez.
+type M = number[][];
+export interface PassoAPasso {
+  q: number;
+  material: number;
+  rotulo: string;
+  materiais: { rotulo: string; C: M; fracao: number }[];
+  vertices: M;
+  vertices_nucleo: M;
+  A1: number;
+  A3: number;
+  A4: number;
+  A6: number;
+  A7: number;
+  Jinv: M;
+  area: number;
+  area_total: number;
+  peso: number;
+  L: number[];
+  n2: number[];
+  n3: number[];
+  faces: number[];
+  C: M;
+  Cin: M;
+  Cout: M;
+  Phi_in: M;
+  Theta_in: M;
+  Phi_out: number;
+  Theta_out: M;
+  Bbar_in: M;
+  Bbar_out: M;
+  Abar_in: M;
+  Abar_out: M;
+  K_in: M;
+  K_out: M;
+  NC_in: M;
+  NC_out: M;
+  global: {
+    n_subvolumes: number;
+    n_faces: number;
+    gl_in: number;
+    gl_out: number;
+    livres_in: number;
+    livres_out: number;
+    nnz_in: number;
+    nnz_out: number;
+  };
+  u_in: M;
+  u_out: M;
+  W_in: M;
+  W_out: M;
+  A: M;
+  CA: M;
+  A_diag: M;
+  areas: number[];
+  materiais_sv: number[];
+  Cstar: M;
+  Sstar: M;
+  // figuras: polígonos (coordenadas do arquivo), esparsidade da matriz global no plano
+  // (células não nulas numa grade B x B) e contribuição de cada fase para a diagonal de C*
+  poligonos: number[][][];
+  esparsidade: { n: number; B: number; celulas: number[][] };
+  contrib_fases: M;
+  tempo_s: number;
+}
+
+export function passoAPassoFvdam(texto: string, subvolume: number): Promise<PassoAPasso> {
+  const id = ++proximoId;
+  return new Promise((resolve, reject) => {
+    pendentes.set(id, { resolve, reject });
+    obterWorker().postMessage({ id, tipo: 'passos', texto, subvolume });
+  });
+}
+
 // Baixa e inicia o runtime Python em segundo plano. Idempotente: chamadas seguintes
 // devolvem a mesma promessa. Se falhar (ex.: sem internet), a próxima chamada ou a
 // próxima execução tenta de novo.

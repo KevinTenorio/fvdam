@@ -43,7 +43,8 @@ function MeshGeneratorController({
   importMaterial,
   handleFileRead,
   solve,
-  onSolveStale
+  onSolveStale,
+  workspace
 }: IMeshGeneratorControllerProps) {
   const [unitCellWidth, setUnitCellWidth] = useState<number | null>(null);
   const [unitCellHeight, setUnitCellHeight] = useState<number | null>(null);
@@ -60,7 +61,8 @@ function MeshGeneratorController({
     facesIds: false,
     borderFacesIds: false,
     regionsMaterials: false,
-    supports: true
+    supports: true,
+    inclusions: false
   });
   const [divisionsByRegion, setDivisionsByRegion] = useState<number>(2);
   const [supportType, setSupportType] = useState<string>('none');
@@ -341,6 +343,28 @@ function MeshGeneratorController({
       setLoading(GENERATING, false);
     }
     return null;
+  }
+
+  // ---------- limpar a célula ----------
+  // Apaga regiões, inclusões e malha (ajustada ou de regiões). Mantém o tamanho da célula,
+  // os materiais, a periodicidade e o tipo de apoio, para montar outra célula com os mesmos
+  // materiais (ex.: etapa seguinte da estratégia particionada). Vira um passo do desfazer.
+  function clearCell() {
+    setRegions([]);
+    setInclusionSetup(emptySetup());
+    setElementMaterials(null);
+    setNodes([]);
+    setFaces([]);
+    setElements([]);
+    setSupportedFaces([]);
+    setElementsFaces([]);
+    setCorrectedFacesIds([]);
+    setMeshSignature(null);
+    setMeshVersion((v) => v + 1);
+    log(
+      'info',
+      'Cell cleared: regions, inclusions and mesh removed (materials kept). Ctrl+Z undoes.'
+    );
   }
 
   // ---------- modelos de célula ----------
@@ -879,6 +903,7 @@ function MeshGeneratorController({
     } else {
       handleFileRead(text, true);
       page.set('fvdam');
+      workspace.set('analysis');
     }
   }
 
@@ -995,6 +1020,7 @@ function MeshGeneratorController({
       validation={validation}
       sendToFvdam={sendToFvdam}
       applyTemplate={applyTemplate}
+      clearCell={clearCell}
       history={{ ...canUndoRedo, undoAction: undo, redoAction: redo }}
       autosave={{
         pending: pendingRestore,
@@ -1003,6 +1029,7 @@ function MeshGeneratorController({
         discard: discardAutosave
       }}
       solve={{ ...solve, stale: solveStale, fromFile: solve.loaded && sentSignature === null }}
+      workspace={workspace}
     />
   );
 }
