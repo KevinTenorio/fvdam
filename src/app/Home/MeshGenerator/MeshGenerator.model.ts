@@ -5,6 +5,7 @@ import { IState } from '/src/index.model';
 import { TemplateModel } from './templates';
 import { IInclusionSetup } from './inclusions';
 import { IOrthotropic } from './orthotropic';
+import { BorderDirections } from './supports';
 
 export interface IMeshGeneratorViewProps {
   unitCellWidth: IState<number | null>;
@@ -31,7 +32,11 @@ export interface IMeshGeneratorViewProps {
   minElemSize: IState<number>;
   page: IState<string>;
   inclusionSetup: IState<IInclusionSetup>;
-  generateInclusions: () => void;
+  // círculos → retângulos em escada (substitui as regiões; os círculos saem)
+  generateInclusions: (method?: 'grid' | 'slices', n?: number | null) => void;
+  borderDirections: IState<BorderDirections>;
+  meshMethod: IState<'structured' | 'fitted'>;
+  fittedN: IState<number>;
   // malha ajustada ao contorno: material de cada subvolume (null = malha das regiões)
   elementMaterials: string[] | null;
   meshStale: boolean;
@@ -74,6 +79,10 @@ export interface IModelSnapshot {
   correctedFacesIds: number[];
   divisionsByRegion: number;
   supportType: string;
+  // opcionais: estados salvos antes da A45 não têm
+  borderDirections?: BorderDirections;
+  meshMethod?: 'structured' | 'fitted';
+  fittedN?: number;
   periodicity: { horizontal: boolean; vertical: boolean };
   maxElemSize: number;
   minElemSize: number;

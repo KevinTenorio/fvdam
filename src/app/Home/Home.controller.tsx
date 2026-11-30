@@ -328,8 +328,8 @@ function HomeController() {
     setLoading(OPENING);
     try {
       if (run.mesh.refinement !== 'file' && run.mesh.level != null) {
-        if (refiner && refiner.refinement === run.mesh.refinement) {
-          const prepared = await refiner.prepare(run.mesh.level);
+        if (refiner) {
+          const prepared = await refiner.prepare(run.mesh.level, run.mesh.refinement);
           const info = await fvtInfo(prepared.fvt);
           if (info.inputHash === run.inputHash) {
             prepared.commit();
@@ -344,7 +344,7 @@ function HomeController() {
         } else {
           log(
             'warn',
-            `Run #${run.id}: the model's mesh cannot be regenerated now (mesh out of date or another mesh type); only the analysis shows the run.`
+            `Run #${run.id}: the model's mesh cannot be regenerated now (the mesh is out of date); only the analysis shows the run.`
           );
         }
       }

@@ -112,6 +112,36 @@ export function gerarMalhaAjustada(
   });
 }
 
+// Malha ajustada de retângulos e círculos (fvdam.web.malha_regioes): o método "Fitted"
+// da seção Mesh. Regiões retangulares viram ladrilhos em grade; cada círculo, um ladrilho
+// em "O"; n subvolumes em cada lado de cada ladrilho.
+export interface EspecificacaoMalhaRegioes {
+  largura: number;
+  altura: number;
+  n: number;
+  idsMateriais: string[];
+  regioes: { x: number; y: number; largura: number; altura: number; material: string }[];
+  circulos: { cx: number; cy: number; raio: number; material: string }[];
+  materialFundo: string | null;
+  periodica: [boolean, boolean];
+}
+
+export function gerarMalhaRegioes(
+  especificacao: EspecificacaoMalhaRegioes,
+  onEtapa?: (etapa: EtapaPython) => void
+): Promise<MalhaAjustada> {
+  const id = ++proximoId;
+  if (!runtimePronto) onEtapa?.('carregando');
+  return new Promise((resolve, reject) => {
+    pendentes.set(id, { resolve, reject, onEtapa });
+    obterWorker().postMessage({
+      id,
+      tipo: 'malhaRegioes',
+      especificacao: JSON.stringify(especificacao)
+    });
+  });
+}
+
 // Passo a passo da formulação (fvdam.web.passo_a_passo_texto): valores intermediários
 // do subvolume em foco (base 1) e dados globais. Roda o núcleo de novo (milissegundos
 // depois que o runtime está carregado), então trocar de subvolume é só pedir outra vez.

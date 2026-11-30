@@ -163,9 +163,18 @@ class Ladrilho:
         return np.vstack(nos) + c, np.array(el), np.array(mat)
 
 
-def montar(ladrilhos, largura: float, altura: float, materiais: list[Material], origem: str = "") -> Malha:
-    """Junta os ladrilhos numa `Malha` periódica e confere que ela fecha."""
+def montar(ladrilhos, largura: float, altura: float, materiais: list[Material], origem: str = "",
+           periodica=(True, True), apoio: str = "primeira") -> Malha:
+    """Junta os ladrilhos numa `Malha` e confere que ela fecha.
+
+    periodica: (em x2, em x3). Numa direção periódica, as arestas das bordas opostas que
+    coincidem depois de dobrar viram a mesma face; numa direção não periódica, as bordas
+    ficam livres (faces usadas por um só subvolume).
+    apoio: "primeira" prende a face 0 (como antes); "central" prende a face da borda
+    inferior mais perto de x2 = W/2. Com uma face só, o C* não depende de qual (A06, A45).
+    """
     W, H = float(largura), float(altura)
+    per = (bool(periodica[0]), bool(periodica[1]))
     nos, el, mat = [], [], []
     base = 0
     for lad in ladrilhos:
@@ -193,7 +202,7 @@ def montar(ladrilhos, largura: float, altura: float, materiais: list[Material], 
     # [0, W) × [0, H): a malha fica desenhada dentro da célula; os nós são unificados
     p = xy[elems]
     cen = p.mean(axis=1)
-    desloc = np.c_[-np.floor(cen[:, 0] / W) * W, -np.floor(cen[:, 1] / H) * H]
+    desloc = np.c_[-np.floor(cen[:, 0] / W) * W * per[0], -np.floor(cen[:, 1] / H) * H * per[1]]
     p = p + desloc[:, None, :]
     escala = max(W, H)
     chave_no = {}
@@ -208,14 +217,16 @@ def montar(ladrilhos, largura: float, altura: float, materiais: list[Material], 
     xy, elems = np.array(novos), elems2
 
     # chaves dos nós com as coordenadas dobradas na célula
-    def dobra(v, L):
-        u = np.mod(v, L) / L
-        u = np.where(np.isclose(u, 1.0, rtol=0, atol=1e-9), 0.0, u)
+    def dobra(v, L, periodico=True):
+        u = (np.mod(v, L) if periodico else np.asarray(v, float)) / L
+        if periodico:
+            u = np.where(np.isclose(u, 1.0, rtol=0, atol=1e-9), 0.0, u)
         return np.round(u * 1e9).astype(np.int64)
 
-    kx, ky = dobra(xy[:, 0], W), dobra(xy[:, 1], H)
+    kx, ky = dobra(xy[:, 0], W, per[0]), dobra(xy[:, 1], H, per[1])
     faces: dict = {}
     usos: dict = {}
+    pontos_medios: list = []
     ef = np.empty_like(elems)
     for j, e in enumerate(elems):
         for q in range(4):
@@ -223,11 +234,20 @@ def montar(ladrilhos, largura: float, altura: float, materiais: list[Material], 
             # o ponto médio dobrado desfaz a ambiguidade de uma borda com só 2 subvolumes
             # (as duas metades dobram para as mesmas extremidades, mas não para o mesmo meio)
             pm = 0.5 * (xy[e[q]] + xy[e[(q + 1) % 4]])
-            meio = (int(dobra(pm[0], W)), int(dobra(pm[1], H)))
+            meio = (int(dobra(pm[0], W, per[0])), int(dobra(pm[1], H, per[1])))
             chave = ((a, b) if a < b else (b, a)) + (meio,)
-            ef[j, q] = faces.setdefault(chave, len(faces))
+            if chave not in faces:
+                faces[chave] = len(faces)
+                pontos_medios.append(pm)
+            ef[j, q] = faces[chave]
             usos[chave] = usos.get(chave, 0) + 1
-    soltas = sum(1 for u in usos.values() if u != 2)
+
+    def na_borda_livre(pm):
+        tol = 1e-9 * max(W, H)
+        return ((not per[0]) and (abs(pm[0]) < tol or abs(pm[0] - W) < tol)) or (
+            (not per[1]) and (abs(pm[1]) < tol or abs(pm[1] - H) < tol))
+
+    soltas = sum(1 for k, u in usos.items() if u != 2 and not (u == 1 and na_borda_livre(pontos_medios[faces[k]])))
     if soltas:
         raise ValueError(
             f"{soltas} face(s) não ligam exatamente dois subvolumes: os lados vizinhos dos ladrilhos "
@@ -235,7 +255,28 @@ def montar(ladrilhos, largura: float, altura: float, materiais: list[Material], 
         )
     nf = len(faces)
     restricoes = np.zeros((nf, 3), dtype=int)
-    restricoes[0, :] = 1
+    if apoio == "central":
+        tol = 1e-9 * max(W, H)
+        # face horizontal na borda inferior (y = 0; com periodicidade em x3, o topo é a mesma
+        # borda) mais perto do meio da largura
+        melhor = None
+        for j in range(len(elems)):
+            for q in range(4):
+                a, b = xy[elems[j, q]], xy[elems[j, (q + 1) % 4]]
+                if abs(a[1] - b[1]) > tol:
+                    continue
+                if abs(a[1]) < tol or (per[1] and abs(a[1] - H) < tol):
+                    xm = 0.5 * (a[0] + b[0])
+                    k = (abs(xm - W / 2), xm)
+                    if melhor is None or k < melhor[0]:
+                        melhor = (k, int(ef[j, q]))
+        if melhor is None:
+            raise ValueError("No face on the bottom border to fix.")
+        restricoes[melhor[1], :] = 1
+    elif apoio == "primeira":
+        restricoes[0, :] = 1
+    else:
+        raise ValueError(f"Apoio desconhecido: {apoio!r} (use 'central' ou 'primeira').")
     malha = Malha(
         nos_id=np.arange(1, len(xy) + 1),
         nos_xy=xy,
@@ -358,6 +399,168 @@ def celula_de_inclusoes(largura: float, altura: float, inclusoes, material_fora:
             "hexagonal/retangular centrado. Para outros arranjos, use a grade ou as fatias."
         )
     return montar(lads, W, H, materiais, origem="celula_de_inclusoes")
+
+
+def celula_de_regioes(largura: float, altura: float, regioes, circulos, materiais, n: int = 8,
+                      periodica=(True, True), material_fundo: int | None = None,
+                      area_exata: bool = True) -> Malha:
+    """Malha ajustada de uma célula com retângulos e círculos, como no modelador do app.
+
+    regioes: [{"x", "y", "largura", "altura", "material"}, ...]; onde se sobrepõem, vale a que
+        vem depois. O que nenhuma região cobre recebe `material_fundo` (sem ele, é erro).
+    circulos: [{"cx", "cy", "raio", "material"}, ...]; círculos com o mesmo centro formam
+        anéis (vale o que vem depois onde se sobrepõem, como em `celula_de_inclusoes`).
+
+    As bordas dos retângulos cortam a célula inteira numa grade de ladrilhos. Cada círculo fica
+    no ladrilho que contém o seu centro (malha em "O"); se dois círculos caem no mesmo
+    ladrilho, ele é dividido no meio entre os centros. Todo ladrilho tem n subvolumes em cada
+    lado (com só retângulos, é a malha de regiões do app com n divisões por região). Um
+    círculo cortado por uma borda de região (ou pela divisão entre dois círculos) é erro.
+
+    Sem retângulos internos (a célula é de um material só, fora os círculos), os arranjos de
+    `celula_de_inclusoes` (círculos atravessando a borda periódica, hexagonal) continuam
+    aceitos e dão a mesma malha de antes, mas o apoio é sempre o da face central.
+    """
+    W, H = float(largura), float(altura)
+    tol = 1e-9 * max(W, H)
+    n = int(n)
+    if n < 1:
+        raise ValueError("n deve ser pelo menos 1.")
+    regs = [dict(x=float(r["x"]), y=float(r["y"]), w=float(r["largura"]), h=float(r["altura"]),
+                 m=int(r["material"])) for r in regioes]
+    for r in regs:
+        if not (r["w"] > 0 and r["h"] > 0):
+            raise ValueError("Every rectangle needs a width and height greater than zero.")
+
+    def material_em(x, y):
+        m = material_fundo
+        for r in regs:
+            if r["x"] - tol <= x <= r["x"] + r["w"] + tol and r["y"] - tol <= y <= r["y"] + r["h"] + tol:
+                m = r["m"]
+        if m is None:
+            raise ValueError(f"The point ({x:.6g}, {y:.6g}) is not in any rectangle: cover the whole cell or choose a matrix material.")
+        return m
+
+    def cortes(vals, L):
+        v = sorted({0.0, L} | {min(max(c, 0.0), L) for c in vals})
+        out = [v[0]]
+        for c in v[1:]:
+            if c - out[-1] > tol:
+                out.append(c)
+        out[-1] = L
+        return out
+
+    xs = cortes([c for r in regs for c in (r["x"], r["x"] + r["w"])], W)
+    ys = cortes([c for r in regs for c in (r["y"], r["y"] + r["h"])], H)
+
+    # grupos de círculos concêntricos
+    grupos: list = []
+    for ordem, c in enumerate(circulos):
+        cx, cy, r = float(c["cx"]), float(c["cy"]), float(c["raio"])
+        if not r > 0:
+            raise ValueError("Every circle needs a radius greater than zero.")
+        for g in grupos:
+            if abs(cx - g[0]) < tol and abs(cy - g[1]) < tol:
+                g[2].append((r, int(c["material"]), ordem))
+                break
+        else:
+            grupos.append((cx, cy, [(r, int(c["material"]), ordem)]))
+
+    def aneis_do(grupo):
+        raios = sorted({r for r, _, _ in grupo[2]})
+        aneis = []
+        for r in raios:
+            mat = max((o, m) for rr, m, o in grupo[2] if rr >= r - tol)[1]
+            if aneis and aneis[-1][1] == mat:
+                aneis[-1] = (r, mat)
+            else:
+                aneis.append((r, mat))
+        return aneis
+
+    fundo_unico = len(xs) == 2 and len(ys) == 2
+    atravessa = any(max(r for r, _, _ in g[2]) >= min(g[0], W - g[0], g[1], H - g[1]) for g in grupos)
+    if grupos and fundo_unico and atravessa and all(per for per in periodica):
+        # célula de um material com círculos: os arranjos (e as malhas) de celula_de_inclusoes
+        fora = material_em(W / 2, H / 2)
+        inc = [dict(cx=float(c["cx"]), cy=float(c["cy"]), raio=float(c["raio"]), material=int(c["material"]))
+               for c in circulos]
+        malha = celula_de_inclusoes(W, H, inc, fora, materiais, n=n, area_exata=area_exata)
+        return _reapoiar(malha, W, H)
+
+    def idx(vals, v):
+        for i in range(len(vals) - 1):
+            if vals[i] - tol <= v <= vals[i + 1] + tol:
+                return i
+        raise ValueError(f"A circle center ({v:.6g}) is outside the cell; with rectangles, every circle must be inside the cell.")
+
+    # divide os ladrilhos com mais de um círculo no meio entre os centros
+    for _ in range(4 * len(grupos) + 1):
+        por_lad: dict = {}
+        for g in grupos:
+            por_lad.setdefault((idx(xs, g[0]), idx(ys, g[1])), []).append(g)
+        cheio = next((v for v in por_lad.values() if len(v) > 1), None)
+        if cheio is None:
+            break
+        a, b = cheio[0], cheio[1]
+        if abs(a[0] - b[0]) >= abs(a[1] - b[1]):
+            xs = sorted(xs + [(a[0] + b[0]) / 2])
+        else:
+            ys = sorted(ys + [(a[1] + b[1]) / 2])
+
+    circ_do: dict = {}
+    for g in grupos:
+        i, j = idx(xs, g[0]), idx(ys, g[1])
+        aneis = aneis_do(g)
+        R = aneis[-1][0]
+        folga = min(g[0] - xs[i], xs[i + 1] - g[0], g[1] - ys[j], ys[j + 1] - g[1])
+        if folga <= tol:
+            raise ValueError(
+                f"The circle at ({g[0]:.6g}, {g[1]:.6g}) has its center on a rectangle edge: "
+                "a circle must lie entirely inside one rectangle."
+            )
+        if R >= folga:
+            raise ValueError(
+                f"The circle of radius {R:.6g} at ({g[0]:.6g}, {g[1]:.6g}) crosses a rectangle edge or is "
+                f"too close to another circle (radius must be below {folga:.6g})."
+            )
+        circ_do[(i, j)] = (g, aneis)
+
+    lads = []
+    for j in range(len(ys) - 1):
+        for i in range(len(xs) - 1):
+            x0, x1, y0, y1 = xs[i], xs[i + 1], ys[j], ys[j + 1]
+            if (i, j) in circ_do:
+                g, aneis = circ_do[(i, j)]
+                # material em volta: o da região no ponto do ladrilho mais longe do círculo
+                fora = material_em(x0 + tol * 10 if g[0] - x0 > x1 - g[0] else x1 - tol * 10,
+                                   y0 + tol * 10 if g[1] - y0 > y1 - g[1] else y1 - tol * 10)
+                lads.append(Ladrilho(x0, y0, x1 - x0, y1 - y0, aneis, fora, n, None, area_exata, centro=(g[0], g[1])))
+            else:
+                lads.append(Ladrilho(x0, y0, x1 - x0, y1 - y0, [], material_em((x0 + x1) / 2, (y0 + y1) / 2), n))
+    return montar(lads, W, H, materiais, origem="celula_de_regioes", periodica=periodica, apoio="central")
+
+
+def _reapoiar(malha: Malha, W, H) -> Malha:
+    """A malha de `celula_de_inclusoes` com o apoio na face central da borda inferior."""
+    nova = malha
+    nf = malha.n_faces
+    p = malha.nos_xy[malha.elem_nos]
+    tol = 1e-9 * max(W, H)
+    melhor = None
+    for j in range(malha.n_subvolumes):
+        for q in range(4):
+            a, b = p[j, q], p[j, (q + 1) % 4]
+            if abs(a[1]) < tol and abs(b[1]) < tol:
+                xm = 0.5 * (a[0] + b[0])
+                k = (abs(xm - W / 2), xm)
+                if melhor is None or k < melhor[0]:
+                    melhor = (k, int(malha.elem_faces[j, q]))
+    if melhor is None:
+        return nova
+    r = np.zeros((nf, 3), dtype=int)
+    r[melhor[1], :] = 1
+    nova.restricoes = r
+    return nova
 
 
 def para_json(malha: Malha, ids_materiais: list[str]) -> dict:

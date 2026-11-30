@@ -13,11 +13,13 @@ const fontes = import.meta.glob('/python/src/fvdam/*.py', { as: 'raw', eager: tr
 
 // 'preparar': só carrega o runtime (o app manda ao abrir); 'executar': roda o núcleo;
 // 'malha': gera a malha ajustada ao contorno (fvdam.web.malha_ajustada) para o modelador;
+// 'malhaRegioes': a malha ajustada de retângulos e círculos (fvdam.web.malha_regioes);
 // 'convergencia': analisa as malhas de um estudo de convergência (fvdam.web.convergencia_texto)
 type Pedido =
   | { id: number; tipo: 'preparar' }
   | { id: number; tipo: 'executar'; texto: string; formato: 'fvt' | 'json' }
   | { id: number; tipo: 'malha'; especificacao: string }
+  | { id: number; tipo: 'malhaRegioes'; especificacao: string }
   | { id: number; tipo: 'passos'; texto: string; subvolume: number }
   | { id: number; tipo: 'convergencia'; texto: string };
 
@@ -98,8 +100,11 @@ ctx.onmessage = async (ev) => {
 
     ctx.postMessage({ id, tipo: 'etapa', etapa: 'executando' });
     const t1 = performance.now();
-    if (pedido.tipo === 'malha') {
-      const proxyMalha: PyProxy = web.malha_ajustada(pedido.especificacao);
+    if (pedido.tipo === 'malha' || pedido.tipo === 'malhaRegioes') {
+      const proxyMalha: PyProxy =
+        pedido.tipo === 'malha'
+          ? web.malha_ajustada(pedido.especificacao)
+          : web.malha_regioes(pedido.especificacao);
       const malha = proxyMalha.toJs({ dict_converter: Object.fromEntries });
       proxyMalha.destroy();
       ctx.postMessage({

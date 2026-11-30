@@ -787,3 +787,57 @@
   background: var(--warn-soft);
   color: var(--warn-ink);
 }
+
+/* A45: resultados em dois níveis (a execução × as coleções) */
+.fv-level-tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+}
+.fv-level-tabs button {
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.fv-level-tabs button[aria-selected='true'] {
+  color: var(--ink);
+  font-weight: 600;
+  border-bottom-color: var(--accent, #1f5fbf);
+}
+.fv-level-tabs button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.fv-run-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 6px);
+}
+.fv-run-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.fv-run-meta {
+  font-size: var(--text-xs, 12px);
+}
+.fv-menu-right {
+  right: 0;
+  left: auto;
+  min-width: 200px;
+}
+.fv-kv dd[data-unreliable] {
+  color: var(--muted);
+  text-decoration: line-through;
+}

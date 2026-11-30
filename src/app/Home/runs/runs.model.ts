@@ -125,6 +125,10 @@ export interface MeshRefiner {
   // gera a malha com o parâmetro dado e devolve o .fvt (o modelo não muda)
   mesh: (level: number) => Promise<{ fvt: string; subvolumes: number }>;
   // gera a malha com o parâmetro dado e devolve o .fvt; commit() passa o modelo para essa
-  // malha e a marca como enviada à FVDAM (para abrir uma execução no sistema todo)
-  prepare: (level: number) => Promise<{ fvt: string; commit: () => void }>;
+  // malha e a marca como enviada à FVDAM (para abrir uma execução no sistema todo);
+  // `refinement` pede o outro método (execução feita com a malha estruturada ou a ajustada)
+  prepare: (
+    level: number,
+    refinement?: 'fitted' | 'regions'
+  ) => Promise<{ fvt: string; commit: () => void }>;
 }

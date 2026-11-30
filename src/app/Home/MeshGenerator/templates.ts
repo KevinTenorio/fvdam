@@ -198,6 +198,9 @@ export interface TemplateModel {
   supportType: string;
   periodicity: { horizontal: boolean; vertical: boolean };
   divisionsByRegion: number;
+  // método da malha (padrão: structured) e n da malha ajustada
+  meshMethod?: 'structured' | 'fitted';
+  fittedN?: number;
   // definição editável das inclusões (modelo de fibra circular)
   inclusions?: IInclusionSetup;
 }
@@ -333,7 +336,7 @@ export const CELL_TEMPLATES: CellTemplate[] = [
             region('Matrix right', matrix.id, c + s, c, a - c - s, s),
             region('Matrix top', matrix.id, 0, c + s, a, a - c - s)
           ],
-          supportType: 'border',
+          supportType: 'central',
           periodicity: { horizontal: true, vertical: true },
           divisionsByRegion: 2
         }
@@ -344,7 +347,7 @@ export const CELL_TEMPLATES: CellTemplate[] = [
     id: 'circular-fiber',
     label: 'Circular fiber',
     description:
-      'Circular fiber centered in a square cell, approximated by rectangles (grid of n × n or horizontal slices).',
+      'Circular fiber centered in a square cell: fitted mesh (quadrilaterals that follow the circle) or rectangles (grid of n × n or horizontal slices).',
     params: [
       { key: 'a', label: 'Cell side a', kind: 'length', default: 1, min: 0, strict: true },
       {
@@ -362,15 +365,16 @@ export const CELL_TEMPLATES: CellTemplate[] = [
         kind: 'choice',
         default: 0,
         options: [
-          { value: 0, label: 'Grid of n × n rectangles' },
-          { value: 1, label: 'Horizontal slices (n edges per quarter)' }
+          { value: 0, label: 'Fitted mesh (n subvolumes per side)' },
+          { value: 1, label: 'Grid of n × n rectangles' },
+          { value: 2, label: 'Horizontal slices (n edges per quarter)' }
         ]
       },
       {
         key: 'n',
         label: 'n',
         kind: 'count',
-        default: 20,
+        default: 16,
         min: 1
       },
       ...phaseParams('Matrix', 'Fiber', 52, 0, 100, 0)
@@ -385,10 +389,46 @@ export const CELL_TEMPLATES: CellTemplate[] = [
       const a = p.a;
       const matrix = material('Matrix', p.Ea, p.va, '#7a8aa6');
       const fiber = material('Fiber', p.Eb, p.vb, '#e0a43a');
-      const radial = p.radial >= 0.5;
+      const kind = Math.round(p.radial);
+      const radius = Math.sqrt(p.vf / Math.PI) * a;
+      if (kind === 0) {
+        // malha ajustada: a célula é um retângulo da matriz e a fibra é um círculo
+        return {
+          model: {
+            unitCellWidth: a,
+            unitCellHeight: a,
+            materials: [matrix, fiber],
+            regions: [region('Matrix', matrix.id, 0, 0, a, a)],
+            supportType: 'central',
+            periodicity: { horizontal: true, vertical: true },
+            divisionsByRegion: 1,
+            meshMethod: 'fitted',
+            fittedN: p.n,
+            inclusions: {
+              matrixMaterialId: matrix.id,
+              method: 'grid',
+              n: 20,
+              inclusions: [
+                {
+                  id: generateUuid(),
+                  label: 'Fiber',
+                  materialId: fiber.id,
+                  cx: a / 2,
+                  cy: a / 2,
+                  sizeMode: 'fraction',
+                  size: p.vf,
+                  startAngle: 0,
+                  endAngle: 360
+                }
+              ]
+            }
+          }
+        };
+      }
+      const radial = kind === 2;
       // mesma conta do formulário "Circle…": raio = √(Vf/π)·a
       const { regions, error } = circleRegions(a, a, {
-        radius: Math.sqrt(p.vf / Math.PI) * a,
+        radius,
         edges: radial ? p.n : 0,
         circleDivisions: radial ? 0 : p.n,
         circleMaterialId: fiber.id,
@@ -402,28 +442,9 @@ export const CELL_TEMPLATES: CellTemplate[] = [
           unitCellHeight: a,
           materials: [matrix, fiber],
           regions,
-          supportType: 'border',
+          supportType: 'central',
           periodicity: { horizontal: true, vertical: true },
-          divisionsByRegion: 1,
-          // a mesma inclusão no editor "Circles…", para mover, redimensionar ou somar outras
-          inclusions: {
-            matrixMaterialId: matrix.id,
-            method: radial ? 'slices' : 'grid',
-            n: p.n,
-            inclusions: [
-              {
-                id: generateUuid(),
-                label: 'Fiber',
-                materialId: fiber.id,
-                cx: a / 2,
-                cy: a / 2,
-                sizeMode: 'fraction',
-                size: p.vf,
-                startAngle: 0,
-                endAngle: 360
-              }
-            ]
-          }
+          divisionsByRegion: 1
         },
         warning: error
       };
@@ -488,7 +509,7 @@ export const CELL_TEMPLATES: CellTemplate[] = [
             region('Textile 2', textile.id, 0, top + tm, W, tf),
             region('Mortar 4', mortar.id, 0, top + tm + tf, W, tm)
           ],
-          supportType: 'border',
+          supportType: 'central',
           periodicity: { horizontal: true, vertical: false },
           divisionsByRegion: 2
         }

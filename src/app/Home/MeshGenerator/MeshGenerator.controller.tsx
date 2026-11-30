@@ -14,8 +14,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { gerarMalha, cancelarGeracaoMalha, GeracaoCancelada } from './meshGeneratorClient';
 import { AppContext } from '../../App.model';
 import { TemplateModel } from './templates';
-import { buildInclusions, emptySetup, IInclusionSetup, radiusOf } from './inclusions';
-import { gerarMalhaAjustada } from '../python/fvdamPython';
+import { buildInclusions, emptySetup, IInclusionSetup, isFull, radiusOf } from './inclusions';
+import { gerarMalhaRegioes } from '../python/fvdamPython';
+import { BorderDirections, borderFaces, DEFAULT_BORDER, normalizeSupport } from './supports';
 import { typing } from './typing';
 import { regionLocator } from './regionIndex';
 import { validateOrthotropic } from './orthotropic';
@@ -66,11 +67,17 @@ function MeshGeneratorController({
     facesIds: false,
     borderFacesIds: false,
     regionsMaterials: false,
-    supports: true,
-    inclusions: false
+    supports: false,
+    inclusions: true
   });
   const [divisionsByRegion, setDivisionsByRegion] = useState<number>(2);
-  const [supportType, setSupportType] = useState<string>('none');
+  // apoio: 'central' (automático, uma face), 'border' (bordas escolhidas) ou 'none' (manual)
+  const [supportType, setSupportType] = useState<string>('central');
+  const [borderDirections, setBorderDirections] = useState<BorderDirections>(DEFAULT_BORDER);
+  // método da malha: 'structured' (regiões, gerador TypeScript) ou 'fitted' (retângulos e
+  // círculos, pacote Python); n da malha ajustada (subvolumes em cada lado de cada ladrilho)
+  const [meshMethod, setMeshMethod] = useState<'structured' | 'fitted'>('structured');
+  const [fittedN, setFittedN] = useState<number>(8);
   const [elementsFaces, setElementsFaces] = useState<number[][]>([]);
   const [supportedFaces, setSupportedFaces] = useState<number[]>([]);
   const [periodicity, setPeriodicity] = useState<{ horizontal: boolean; vertical: boolean }>({
@@ -103,26 +110,38 @@ function MeshGeneratorController({
   // a malha fica desatualizada e não pode ser enviada à FVDAM sem regerar.
   const LOADED = '__loaded__';
   const [meshSignature, setMeshSignature] = useState<string | null>(null);
-  const signatureOf = (regionsList: IMeshRegion[], divisions = divisionsByRegion) =>
+  const circlesSignature = (setup: IInclusionSetup) => [
+    setup.matrixMaterialId,
+    setup.inclusions.map((inc) => [
+      inc.cx,
+      inc.cy,
+      inc.sizeMode,
+      inc.size,
+      inc.startAngle,
+      inc.endAngle,
+      inc.materialId
+    ])
+  ];
+  const signatureOf = (
+    regionsList: IMeshRegion[],
+    method: 'structured' | 'fitted' = meshMethod,
+    level = method === 'fitted' ? fittedN : divisionsByRegion,
+    setup: IInclusionSetup = inclusionSetup
+  ) =>
     JSON.stringify([
       unitCellWidth,
       unitCellHeight,
       regionsList.map((r) => [r.x, r.y, r.width, r.height, r.materialId]),
-      divisions,
-      maxElemSize,
-      minElemSize,
+      method,
+      level,
+      // a malha estruturada não usa os círculos; a ajustada não usa os limites de tamanho
+      method === 'fitted' ? circlesSignature(setup) : [maxElemSize, minElemSize],
       supportType,
+      supportType === 'border' ? [borderDirections.x2, borderDirections.x3] : null,
       periodicity.horizontal,
       periodicity.vertical
     ]);
-  // malha ajustada: vem das inclusões (não das regiões)
-  const fittedSignature = (setup: IInclusionSetup) =>
-    JSON.stringify(['fitted', unitCellWidth, unitCellHeight, setup]);
-  // regiões desenhadas depois da malha ajustada: o modelo passa a ser o das regiões
-  const currentSignature =
-    elementMaterials && regions.length === 0
-      ? fittedSignature(inclusionSetup)
-      : signatureOf(regions);
+  const currentSignature = signatureOf(regions);
   // modelo aberto de arquivo: a malha dele vale para as entradas carregadas
   useEffect(() => {
     if (meshSignature === LOADED) setMeshSignature(currentSignature);
@@ -149,8 +168,24 @@ function MeshGeneratorController({
       setUnitCellWidth(meshData.unitCellWidth);
       setUnitCellHeight(meshData.unitCellHeight);
       setDivisionsByRegion(meshData.divisionsByRegion);
-      setSupportType(meshData.supportType);
+      const support = normalizeSupport(meshData.supportType);
+      if (meshData.supportType === 'edges')
+        log(
+          'info',
+          'This model used the "Edges" support (four corner faces); it now uses Automatic (one face). Generate the mesh again to apply it.'
+        );
+      setSupportType(support);
+      setBorderDirections(meshData.borderDirections ?? DEFAULT_BORDER);
       setPeriodicity(meshData.periodicity);
+      // método da malha: .json antigos com malha ajustada (elementMaterials) são 'fitted'
+      const fittedFile = meshData.meshMethod
+        ? meshData.meshMethod === 'fitted'
+        : !!meshData.elementMaterials;
+      setMeshMethod(fittedFile ? 'fitted' : 'structured');
+      setFittedN(meshData.fittedN ?? meshData.inclusions?.n ?? 8);
+      // limites de tamanho da malha estruturada (.json antigos não têm: ajuste automático)
+      if (typeof meshData.maxElemSize === 'number') setMaxElemSize(meshData.maxElemSize);
+      if (typeof meshData.minElemSize === 'number') setMinElemSize(meshData.minElemSize);
       // definição das inclusões (opcional; .json antigos não têm)
       setInclusionSetup(meshData.inclusions ?? emptySetup());
       // histórico de execuções e estudos de convergência (opcionais)
@@ -190,7 +225,10 @@ function MeshGeneratorController({
       setUnitCellWidth(null);
       setUnitCellHeight(null);
       setDivisionsByRegion(2);
-      setSupportType('none');
+      setSupportType('central');
+      setBorderDirections(DEFAULT_BORDER);
+      setMeshMethod('structured');
+      setFittedN(8);
       setPeriodicity({ horizontal: true, vertical: true });
       setInclusionSetup(emptySetup());
       setMeshSignature(null);
@@ -209,32 +247,34 @@ function MeshGeneratorController({
         setMeshSignature((prev) => {
           if (prev === null || prev === LOADED) return prev;
           const parsed = JSON.parse(prev);
-          if (parsed[4] !== maxElemSize) return prev;
-          parsed[4] = newMax;
+          if (parsed[3] !== 'structured' || parsed[5]?.[0] !== maxElemSize) return prev;
+          parsed[5][0] = newMax;
           return JSON.stringify(parsed);
         });
       }
     }
   }, [unitCellHeight, unitCellWidth]);
 
-  // Inclusões → regiões (substitui todas as regiões atuais; Ctrl+Z desfaz)
-  function generateInclusions() {
+  // Círculos → retângulos em escada (grade ou fatias): substitui as regiões e tira os
+  // círculos, que viram parte das regiões (Ctrl+Z desfaz). É o caminho da malha estruturada
+  // para células com círculos; a malha ajustada usa os círculos direto.
+  function generateInclusions(
+    method: 'grid' | 'slices' = inclusionSetup.method === 'slices' ? 'slices' : 'grid',
+    n = inclusionSetup.n
+  ) {
     if (unitCellWidth === null || unitCellHeight === null) return;
-    if (inclusionSetup.method === 'fitted') {
-      generateFittedMesh();
-      return;
-    }
-    // regiões novas: a malha volta a ser a das regiões (a ajustada, se houver, fica desatualizada)
-    setElementMaterials(null);
-    const result = buildInclusions(inclusionSetup, unitCellWidth, unitCellHeight, periodicity);
+    const setup = { ...inclusionSetup, method, n };
+    const result = buildInclusions(setup, unitCellWidth, unitCellHeight, periodicity);
     if (result.errors.length > 0) {
       setError(result.errors.join(' '));
       return;
     }
+    setElementMaterials(null);
     setRegions(result.regions);
+    setInclusionSetup({ ...setup, inclusions: [] });
     log(
       'info',
-      `Inclusions: ${inclusionSetup.inclusions.length} → ${result.regions.length} regions (${inclusionSetup.method}, n = ${inclusionSetup.n}).`
+      `Circles: ${inclusionSetup.inclusions.length} → ${result.regions.length} rectangles (${method}, n = ${n}). Ctrl+Z undoes.`
     );
     result.report.forEach((item) => {
       const deviation = item.target > 0 ? item.achieved / item.target - 1 : 0;
@@ -254,32 +294,72 @@ function MeshGeneratorController({
     });
   }
 
-  // Geração da malha num Web Worker (meshAlgorithm.ts): a interface não trava e dá para cancelar.
-  // O algoritmo é o mesmo de antes; aqui só se aplica o resultado ao estado.
+  // apoio pedido aplicado a uma malha pronta: 'none' tira as faces presas; 'border' prende
+  // as bordas escolhidas; 'central' mantém a face escolhida pelo gerador
+  function withSupport<
+    T extends { nodes: number[][]; faces: number[][]; supportedFaces: number[] }
+  >(mesh: T, width: number, height: number): T {
+    if (supportType === 'none') return { ...mesh, supportedFaces: [] };
+    if (supportType === 'border')
+      return {
+        ...mesh,
+        supportedFaces: borderFaces(mesh.nodes, mesh.faces, width, height, borderDirections)
+      };
+    return mesh;
+  }
+
+  // Geração da malha estruturada num Web Worker (meshAlgorithm.ts): a interface não trava e
+  // dá para cancelar.
   const GENERATING = 'Generating mesh...';
-  // Malha ajustada ao contorno (método "fitted" das inclusões): gerada pelo pacote Python
-  // (fvdam.ajustada) no mesmo worker do núcleo. Substitui as regiões e a malha; o material
-  // vai com cada subvolume.
+  // Malha ajustada (método "Fitted"): retângulos e círculos, gerada pelo pacote Python
+  // (fvdam.ajustada.celula_de_regioes) no mesmo worker do núcleo. O material vai com cada
+  // subvolume; as regiões e os círculos continuam como a geometria do modelo.
   const GENERATING_FITTED = 'Generating the fitted mesh (Python)...';
-  async function generateFittedMesh(setup: IInclusionSetup = inclusionSetup) {
+  async function buildFitted(level: number) {
+    if (unitCellWidth === null || unitCellHeight === null) throw new Error('Set the cell size.');
+    const width = unitCellWidth;
+    const height = unitCellHeight;
+    const partial = inclusionSetup.inclusions.find((inc) => !isFull(inc));
+    if (partial)
+      throw new Error(
+        `${
+          partial.label || 'A circle'
+        }: the fitted mesh takes full circles only (use Structured after converting it to rectangles).`
+      );
+    if (regions.length === 0 && !inclusionSetup.matrixMaterialId)
+      throw new Error(
+        'Choose the matrix material (Geometry) or add rectangles that cover the cell.'
+      );
+    const mesh = await gerarMalhaRegioes({
+      largura: width,
+      altura: height,
+      n: level,
+      idsMateriais: materials.map((m) => m.id),
+      regioes: regions.map((r) => ({
+        x: r.x,
+        y: r.y,
+        largura: r.width,
+        altura: r.height,
+        material: r.materialId
+      })),
+      circulos: inclusionSetup.inclusions.map((inc) => ({
+        cx: inc.cx ?? 0,
+        cy: inc.cy ?? 0,
+        raio: radiusOf(inc, width, height),
+        material: inc.materialId
+      })),
+      materialFundo: inclusionSetup.matrixMaterialId || null,
+      periodica: [periodicity.horizontal, periodicity.vertical]
+    });
+    return withSupport(mesh, width, height);
+  }
+
+  async function generateFittedMesh(level = fittedN) {
     if (unitCellWidth === null || unitCellHeight === null) return;
     setLoading(GENERATING_FITTED);
     try {
-      const mesh = await gerarMalhaAjustada({
-        largura: unitCellWidth,
-        altura: unitCellHeight,
-        n: setup.n ?? 16,
-        idsMateriais: materials.map((m) => m.id),
-        materialFora: setup.matrixMaterialId,
-        inclusoes: setup.inclusions.map((inc) => ({
-          cx: inc.cx ?? 0,
-          cy: inc.cy ?? 0,
-          raio: radiusOf(inc, unitCellWidth, unitCellHeight),
-          material: inc.materialId
-        }))
-      });
+      const mesh = await buildFitted(level);
       setMeshVersion((v) => v + 1);
-      setRegions([]);
       setElementMaterials(mesh.elementMaterials);
       setNodes(mesh.nodes);
       setFaces(mesh.faces);
@@ -287,7 +367,7 @@ function MeshGeneratorController({
       setSupportedFaces(mesh.supportedFaces);
       setElementsFaces(mesh.elementsFaces);
       setCorrectedFacesIds(mesh.correctedFacesIds);
-      setMeshSignature(fittedSignature(setup));
+      setMeshSignature(signatureOf(regions, 'fitted', level));
       setStuffToShow({ ...stuffToShow, elements: true });
       const fractions = materials
         .filter((m) => (mesh.fracoes[m.id] ?? 0) > 0)
@@ -309,7 +389,7 @@ function MeshGeneratorController({
       if (outside)
         log(
           'info',
-          'Part of the fitted mesh is drawn past the cell edge (an inclusion crosses a periodic boundary); the cell is still periodic.'
+          'Part of the fitted mesh is drawn past the cell edge (a circle crosses a periodic boundary); the cell is still periodic.'
         );
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
@@ -318,29 +398,17 @@ function MeshGeneratorController({
     }
   }
 
-  // o modelo é o das inclusões com malha ajustada (método ajustado, alguma inclusão e
-  // nenhuma região nova)
-  const isFittedModel = () =>
-    inclusionSetup.method === 'fitted' &&
-    inclusionSetup.inclusions.length > 0 &&
-    regions.length === 0;
-
   async function generateMesh(divisions = divisionsByRegion) {
     if (unitCellWidth === null || unitCellHeight === null) return null;
-    if (elementMaterials) {
-      // malha ajustada: regera a partir das inclusões, enquanto o modelo ainda for o das
-      // inclusões (método ajustado, alguma inclusão e nenhuma região nova). Se o usuário
-      // apagou as inclusões ou desenhou regiões depois, a malha volta a ser a das regiões.
-      if (isFittedModel()) {
-        await generateFittedMesh();
-        return null;
-      }
-      setElementMaterials(null);
-      log(
-        'info',
-        'The model now uses regions: generating a region mesh (the fitted mesh is discarded).'
-      );
+    if (meshMethod === 'fitted') {
+      await generateFittedMesh();
+      return null;
     }
+    if (inclusionSetup.inclusions.length > 0)
+      log(
+        'warn',
+        'Structured mesh: the circles are not meshed. Convert them to rectangles (Geometry) or use the Fitted method.'
+      );
     const input = {
       unitCellWidth,
       unitCellHeight,
@@ -348,14 +416,15 @@ function MeshGeneratorController({
       divisionsByRegion: divisions,
       maxElemSize,
       minElemSize,
-      supportType,
+      supportType: supportType === 'border' ? 'none' : supportType,
       periodicity
     };
     setLoading(GENERATING);
     setCancelLoading(() => () => cancelarGeracaoMalha());
     try {
-      const { mesh, tempo_ms } = await gerarMalha(input);
-      if (!mesh) return null;
+      const { mesh: raw, tempo_ms } = await gerarMalha(input);
+      if (!raw) return null;
+      const mesh = withSupport(raw, unitCellWidth, unitCellHeight);
       setMeshVersion((v) => v + 1);
       log(
         'ok',
@@ -365,9 +434,10 @@ function MeshGeneratorController({
           tempo_ms < 1000 ? `${Math.round(tempo_ms)} ms` : `${(tempo_ms / 1000).toFixed(2)} s`
         }).`
       );
+      setElementMaterials(null);
       setRegions(mesh.regions);
       // a geração divide as regiões nas linhas da malha: a assinatura vale para as regiões divididas
-      setMeshSignature(signatureOf(mesh.regions, divisions));
+      setMeshSignature(signatureOf(mesh.regions, 'structured', divisions));
       setNodes(mesh.nodes);
       setFaces(mesh.faces);
       setElements(mesh.elements);
@@ -417,9 +487,12 @@ function MeshGeneratorController({
     setMaterials(model.materials);
     setRegions(model.regions);
     setElementMaterials(null);
-    setSupportType(model.supportType);
+    setSupportType(normalizeSupport(model.supportType));
+    setBorderDirections(DEFAULT_BORDER);
     setPeriodicity(model.periodicity);
     setDivisionsByRegion(model.divisionsByRegion);
+    setMeshMethod(model.meshMethod ?? 'structured');
+    if (model.fittedN) setFittedN(model.fittedN);
     setMaxElemSize(Math.max(model.unitCellWidth, model.unitCellHeight) / model.divisionsByRegion);
     setMinElemSize(0);
     setNodes([]);
@@ -509,7 +582,7 @@ function MeshGeneratorController({
         `${fittedMissing} subvolume(s) of the fitted mesh use a deleted material: generate the mesh again.`
       );
     if (elements.length > 0 && supportedFaces.length === 0)
-      blockers.push('Choose a support (Central, Border or Edges).');
+      blockers.push('No face is fixed: pick at least one face in the view (Supports).');
     return { materialErrors, regionErrors, blockers };
   }, [materials, regions, elements, nodes, supportedFaces, meshStale, elementMaterials]);
 
@@ -585,6 +658,9 @@ function MeshGeneratorController({
       correctedFacesIds,
       divisionsByRegion,
       supportType,
+      borderDirections,
+      meshMethod,
+      fittedN,
       periodicity,
       maxElemSize,
       minElemSize,
@@ -606,6 +682,9 @@ function MeshGeneratorController({
       correctedFacesIds,
       divisionsByRegion,
       supportType,
+      borderDirections,
+      meshMethod,
+      fittedN,
       periodicity,
       maxElemSize,
       minElemSize,
@@ -674,7 +753,10 @@ function MeshGeneratorController({
     setElementsFaces(s.elementsFaces);
     setCorrectedFacesIds(s.correctedFacesIds);
     setDivisionsByRegion(s.divisionsByRegion);
-    setSupportType(s.supportType);
+    setSupportType(normalizeSupport(s.supportType));
+    setBorderDirections(s.borderDirections ?? DEFAULT_BORDER);
+    setMeshMethod(s.meshMethod ?? (s.elementMaterials ? 'fitted' : 'structured'));
+    setFittedN(s.fittedN ?? s.inclusionSetup?.n ?? 8);
     setPeriodicity(s.periodicity);
     setMaxElemSize(s.maxElemSize);
     setMinElemSize(s.minElemSize);
@@ -833,7 +915,14 @@ function MeshGeneratorController({
       unitCellHeight: unitCellHeight,
       divisionsByRegion: divisionsByRegion,
       supportType: supportType,
+      ...(supportType === 'border' ? { borderDirections } : {}),
       periodicity: periodicity,
+      // método da malha, n da ajustada e limites de tamanho da estruturada (para regerar a
+      // mesma malha ao abrir uma execução); o núcleo Python e a regressão ignoram
+      meshMethod,
+      fittedN,
+      maxElemSize,
+      minElemSize,
       // só quando há inclusões definidas; o núcleo Python e os scripts de regressão ignoram
       ...(inclusionSetup.inclusions.length > 0 ? { inclusions: inclusionSetup } : {}),
       // malha ajustada: material de cada subvolume (o gerar_fvt do Python também lê)
@@ -872,26 +961,13 @@ function MeshGeneratorController({
       return null;
     const width = unitCellWidth;
     const height = unitCellHeight;
-    const fitted = !!elementMaterials && isFittedModel();
-    if (!fitted && (elementMaterials || regions.length === 0)) return null;
-    const setup = inclusionSetup;
+    const fittedModel = meshMethod === 'fitted';
+    if (!fittedModel && regions.length === 0) return null;
     const baseRegions = regions;
     // malha do modelo com o parâmetro dado, sem mexer no estado; devolve o .fvt e os dados
-    const build = async (level: number) => {
+    const build = async (level: number, fitted = fittedModel) => {
       if (fitted) {
-        const m = await gerarMalhaAjustada({
-          largura: width,
-          altura: height,
-          n: level,
-          idsMateriais: materials.map((mat) => mat.id),
-          materialFora: setup.matrixMaterialId,
-          inclusoes: setup.inclusions.map((inc) => ({
-            cx: inc.cx ?? 0,
-            cy: inc.cy ?? 0,
-            raio: radiusOf(inc, width, height),
-            material: inc.materialId
-          }))
-        });
+        const m = await buildFitted(level);
         const data = {
           nodes: m.nodes,
           faces: m.faces,
@@ -899,22 +975,23 @@ function MeshGeneratorController({
           supportedFaces: m.supportedFaces,
           elementsFaces: m.elementsFaces,
           correctedFacesIds: m.correctedFacesIds,
-          regions: [] as IMeshRegion[],
+          regions: baseRegions,
           elementMaterials: m.elementMaterials as string[] | null
         };
         return { fvt: buildFvtText({ ...data, materials }), subvolumes: m.elements.length, data };
       }
-      const { mesh } = await gerarMalha({
+      const { mesh: raw } = await gerarMalha({
         unitCellWidth: width,
         unitCellHeight: height,
         regions: baseRegions,
         divisionsByRegion: level,
         maxElemSize,
         minElemSize,
-        supportType,
+        supportType: supportType === 'border' ? 'none' : supportType,
         periodicity
       });
-      if (!mesh) throw new Error('The mesh generator returned no mesh.');
+      if (!raw) throw new Error('The mesh generator returned no mesh.');
+      const mesh = withSupport(raw, width, height);
       const data = {
         nodes: mesh.nodes,
         faces: mesh.faces,
@@ -932,17 +1009,17 @@ function MeshGeneratorController({
       };
     };
     return {
-      refinement: fitted ? 'fitted' : 'regions',
-      level: fitted ? setup.n ?? 16 : divisionsByRegion,
-      // a malha ajustada prende uma face (como o Central)
-      support: fitted ? 'central' : supportType,
+      refinement: fittedModel ? 'fitted' : 'regions',
+      level: fittedModel ? fittedN : divisionsByRegion,
+      support: supportType,
       periodicity,
       mesh: async (level: number) => {
         const { fvt, subvolumes } = await build(level);
         return { fvt, subvolumes };
       },
-      prepare: async (level: number) => {
-        const built = await build(level);
+      prepare: async (level: number, refinement?: 'fitted' | 'regions') => {
+        const fitted = refinement ? refinement === 'fitted' : fittedModel;
+        const built = await build(level, fitted);
         return {
           fvt: built.fvt,
           commit: () => {
@@ -956,13 +1033,13 @@ function MeshGeneratorController({
             setCorrectedFacesIds(built.data.correctedFacesIds);
             setRegions(built.data.regions);
             setElementMaterials(built.data.elementMaterials);
+            setMeshMethod(fitted ? 'fitted' : 'structured');
             if (fitted) {
-              const next = { ...setup, n: level };
-              setInclusionSetup(next);
-              setMeshSignature(fittedSignature(next));
+              setFittedN(level);
+              setMeshSignature(signatureOf(built.data.regions, 'fitted', level));
             } else {
               setDivisionsByRegion(level);
-              setMeshSignature(signatureOf(built.data.regions, level));
+              setMeshSignature(signatureOf(built.data.regions, 'structured', level));
             }
             markSent.current = built.data.elements;
           }
@@ -978,9 +1055,12 @@ function MeshGeneratorController({
     regions,
     inclusionSetup,
     divisionsByRegion,
+    fittedN,
+    meshMethod,
     maxElemSize,
     minElemSize,
     supportType,
+    borderDirections,
     periodicity,
     materials
   ]);
@@ -1031,6 +1111,9 @@ function MeshGeneratorController({
         state: supportType,
         set: setSupportType
       }}
+      borderDirections={{ state: borderDirections, set: setBorderDirections }}
+      meshMethod={{ state: meshMethod, set: setMeshMethod }}
+      fittedN={{ state: fittedN, set: setFittedN }}
       elementsFaces={{
         state: elementsFaces,
         set: setElementsFaces

@@ -17,6 +17,7 @@ import ConvergenceDialog from './ConvergenceDialog';
 import ConvergenceTab from './ConvergenceTab';
 import RunsTab from './RunsTab';
 import { FvdamRun } from '/src/app/Home/runs/runs.model';
+import { freeDirectionConstants } from '/src/app/Home/MeshGenerator/supports';
 // carregado só quando a aba abre (traz o KaTeX, ~270 kB)
 const StepByStep = lazy(() => import('./StepByStep'));
 
@@ -213,8 +214,11 @@ function ContentView({
   const importedCount = useRef(0);
 
   const res = results.state;
-  // resultados resumidos ou passo a passo da formulação
-  const [view, setView] = useState<'summary' | 'steps' | 'convergence' | 'runs'>('summary');
+  // dois níveis: a execução mostrada (com resultados e passo a passo) e as coleções
+  // (todas as execuções; estudos de convergência)
+  const [view, setView] = useState<'run' | 'convergence' | 'runs'>('run');
+  const [runView, setRunView] = useState<'summary' | 'steps'>('summary');
+  const [exportOpen, setExportOpen] = useState(false);
   const { runs, studies }: AppContext = useAppContext();
   const hasTabs = !!res || runs.length > 0 || studies.length > 0;
   // diálogo do estudo de convergência; mostra o estudo iniciado nele (id acima deste)
@@ -224,8 +228,35 @@ function ContentView({
     : undefined;
   async function openRun(run: FvdamRun) {
     await convergence.openRun(run);
-    setView('summary');
+    setView('run');
   }
+  // execução mostrada: a do histórico (quando há) e as vizinhas para navegar
+  const currentRun =
+    res?.runId !== undefined ? runs.find((run) => run.id === res.runId) : undefined;
+  const runIndex = currentRun ? runs.indexOf(currentRun) : -1;
+  const prevRun = runIndex > 0 ? runs[runIndex - 1] : undefined;
+  const nextRun = runIndex >= 0 && runIndex < runs.length - 1 ? runs[runIndex + 1] : undefined;
+  const runStudy =
+    currentRun && currentRun.origin.kind === 'study'
+      ? studies.find(
+          (st) => currentRun.origin.kind === 'study' && st.id === currentRun.origin.studyId
+        )
+      : undefined;
+  // direção não periódica: as constantes que a envolvem não são do material
+  const runPeriodicity = currentRun?.periodicity ?? meshData?.periodicity ?? null;
+  const unreliable = new Set(runPeriodicity ? freeDirectionConstants(runPeriodicity) : []);
+  const KEY_OF: Record<string, string> = {
+    'E₁': 'E11',
+    'E₂': 'E22',
+    'E₃': 'E33',
+    'G₂₃': 'G23',
+    'G₁₃': 'G13',
+    'G₁₂': 'G12',
+    'ν₂₃': 'v23',
+    'ν₁₃': 'v13',
+    'ν₁₂': 'v12'
+  };
+  const isUnreliable = (symbol: string) => unreliable.has(KEY_OF[symbol]);
   const C = res ? toMatrix(res.Ch) : null;
   const maxAbs = C ? Math.max(...C.flat().map(Math.abs)) : 0;
   const isZero = (value: number) => Math.abs(value) <= 1e-9 * maxAbs;
@@ -444,62 +475,15 @@ function ContentView({
           />
         </section>
 
-        {res && (
-          <section className="fv-rail-sec" aria-labelledby="fv-runinfo-title">
-            <h3 className="panel-title" id="fv-runinfo-title">
-              Run
-            </h3>
-            <dl className="fv-kv">
-              <dt>Core</dt>
-              <dd>{CORE_LABELS[res.core ?? 'typescript']}</dd>
-              {res.coreDetails && (
-                <>
-                  <dt>Details</dt>
-                  <dd className="fv-details">{res.coreDetails}</dd>
-                </>
-              )}
-              <dt>Solver time</dt>
-              <dd className="mono">{elapsedTime.state.toFixed(0)} ms</dd>
-            </dl>
-            {res.core === 'python' && (
-              <button
-                type="button"
-                className="btn btn-block"
-                title="Adds these effective properties to the modeler as an orthotropic material, to use in the next homogenization step."
-                onClick={() => {
-                  importedCount.current += 1;
-                  onUseAsMaterial({
-                    label: `Homogenized phase ${importedCount.current}`,
-                    orthotropic: orthotropicFromResults(res)
-                  });
-                }}
-              >
-                Use as orthotropic material
-              </button>
-            )}
+        {(res || runs.length > 0) && (
+          <section className="fv-rail-sec">
             <button
               type="button"
               className="btn btn-block"
               title="The model, every run and the run shown here, in one .json. Open it to come back straight to these results."
               onClick={convergence.downloadSession}
             >
-              Download model and results (.json)
-            </button>
-            <button
-              type="button"
-              className="btn btn-block"
-              title="C*, engineering constants and the bounds check in full precision"
-              onClick={exportCsv}
-            >
-              Download table (.csv)
-            </button>
-            <button
-              type="button"
-              className="btn btn-block"
-              title="C* and the engineering constants as booktabs tables, with the decimals shown on screen"
-              onClick={copyLatex}
-            >
-              {copied === 'tex' ? 'LaTeX copied' : 'Copy LaTeX tables'}
+              Download model and all runs (.json)
             </button>
           </section>
         )}
@@ -524,53 +508,35 @@ function ContentView({
           </div>
         ) : (
           <>
-            <div className="segmented fv-view-tabs" role="tablist" aria-label="Results view">
+            <nav className="fv-level-tabs" role="tablist" aria-label="Results">
               <button
                 type="button"
                 role="tab"
-                aria-selected={view === 'summary'}
-                aria-pressed={view === 'summary'}
+                aria-selected={view === 'run'}
                 disabled={!res}
-                onClick={() => setView('summary')}
+                onClick={() => setView('run')}
               >
-                Results
+                {currentRun ? `Run #${currentRun.id}` : 'Result'}
               </button>
               <button
                 type="button"
                 role="tab"
-                aria-selected={view === 'steps'}
-                aria-pressed={view === 'steps'}
-                disabled={res?.core !== 'python'}
-                title={
-                  res?.core === 'python'
-                    ? 'Walk through the formulation with the intermediate values of each step'
-                    : 'Available for runs with the Python core'
-                }
-                onClick={() => setView('steps')}
+                aria-selected={view === 'runs'}
+                onClick={() => setView('runs')}
               >
-                Step by step
+                Runs <span className="mono">({runs.length})</span>
               </button>
               {studies.length > 0 && (
                 <button
                   type="button"
                   role="tab"
                   aria-selected={view === 'convergence'}
-                  aria-pressed={view === 'convergence'}
                   onClick={() => setView('convergence')}
                 >
-                  Convergence
+                  Convergence <span className="mono">({studies.length})</span>
                 </button>
               )}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={view === 'runs'}
-                aria-pressed={view === 'runs'}
-                onClick={() => setView('runs')}
-              >
-                Runs ({runs.length})
-              </button>
-            </div>
+            </nav>
 
             {view === 'convergence' && studies.length > 0 ? (
               <ConvergenceTab
@@ -590,120 +556,308 @@ function ContentView({
               <div className="fv-empty">
                 <p>Run FVDAM, or open a run from the Runs tab, to see its results here.</p>
               </div>
-            ) : view === 'steps' && res.core === 'python' ? (
-              <div id="fvdam-steps">
-                <Suspense fallback={<p className="fv-status">Loading the step-by-step view…</p>}>
-                  <StepByStep
-                    fvtText={res.fvtText}
-                    nSubvolumes={elements.state.length}
-                    stressUnit={units.stress}
-                    phaseColors={materials.state.map((_, index) => materialColor(meshData, index))}
-                  />
-                </Suspense>
-              </div>
             ) : (
-              <div id="fvdam-results" className="fv-results-grid">
-                <section className="panel" aria-labelledby="fv-c-title">
-                  <h3 className="panel-title" id="fv-c-title">
-                    Effective stiffness C*
-                    <small>{units.stress ? `${units.stress}, ` : ''}Voigt notation</small>
-                    <span style={{ flex: 1 }} />
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => copy('C', C.map((row) => row.join('\t')).join('\n'))}
-                      title="Copy the 6×6 matrix (tab-separated, full precision)"
-                    >
-                      {copied === 'C' ? 'Copied' : 'Copy matrix'}
-                    </button>
-                  </h3>
-                  <div className="fv-table-wrap">
-                    <table className="fv-matrix mono">
-                      <thead>
-                        <tr>
-                          <th aria-label="Row" />
-                          {VOIGT.map((index) => (
-                            <th key={index} scope="col">
-                              {index}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {C.map((row, i) => (
-                          <tr key={i}>
-                            <th scope="row">{VOIGT[i]}</th>
-                            {row.map((value, j) => (
-                              <td
-                                key={j}
-                                data-diag={i === j}
-                                data-zero={isZero(value)}
-                                title={`C*${VOIGT[i]}${VOIGT[j]} = ${value}`}
-                              >
-                                {isZero(value) ? '0' : fmtC.format(value)}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+              <>
+                <div className="fv-run-head">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label="Previous run"
+                    title={prevRun ? `Open run #${prevRun.id}` : 'No earlier run'}
+                    disabled={!prevRun || convergence.progress !== null}
+                    onClick={() => prevRun && openRun(prevRun)}
+                  >
+                    ‹
+                  </button>
+                  <div className="fv-run-title">
+                    <strong>
+                      {currentRun ? `Run #${currentRun.id}` : 'Result'}
+                      {runStudy && currentRun && (
+                        <span className="muted">
+                          {' '}
+                          · {runStudy.name}, mesh {runStudy.runIds.indexOf(currentRun.id) + 1} of{' '}
+                          {runStudy.runIds.length}
+                          {runStudy.analysis?.convergida !== null &&
+                          runStudy.analysis?.convergida !== undefined &&
+                          runStudy.runIds[runStudy.analysis.convergida] === currentRun.id
+                            ? ' · converged'
+                            : ''}
+                        </span>
+                      )}
+                    </strong>
+                    <span className="mono muted fv-run-meta">
+                      {CORE_LABELS[res.core ?? 'typescript']}
+                      {currentRun
+                        ? ` · ${
+                            currentRun.mesh.refinement === 'fitted'
+                              ? `fitted, n ${currentRun.mesh.level}`
+                              : currentRun.mesh.refinement === 'regions'
+                              ? `structured, ${currentRun.mesh.level} div.`
+                              : '.fvt file'
+                          } · ${currentRun.mesh.subvolumes.toLocaleString('en-US')} subvolumes · ${
+                            currentRun.support === 'central'
+                              ? 'automatic support'
+                              : currentRun.support
+                              ? `${currentRun.support} support`
+                              : 'support from file'
+                          } · periodic ${
+                            currentRun.periodicity
+                              ? [
+                                  currentRun.periodicity.horizontal && 'x₂',
+                                  currentRun.periodicity.vertical && 'x₃'
+                                ]
+                                  .filter(Boolean)
+                                  .join(' ') || 'none'
+                              : '—'
+                          } · ${currentRun.inputHash}`
+                        : ` · ${elements.state.length} subvolumes`}
+                      {` · ${elapsedTime.state.toFixed(0)} ms`}
+                    </span>
                   </div>
-                </section>
-
-                <section className="panel" aria-labelledby="fv-eng-title">
-                  <h3 className="panel-title" id="fv-eng-title">
-                    Engineering constants
-                    <span style={{ flex: 1 }} />
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label="Next run"
+                    title={nextRun ? `Open run #${nextRun.id}` : 'No later run'}
+                    disabled={!nextRun || convergence.progress !== null}
+                    onClick={() => nextRun && openRun(nextRun)}
+                  >
+                    ›
+                  </button>
+                  <span style={{ flex: 1 }} />
+                  {res.core === 'python' && (
                     <button
                       type="button"
                       className="btn"
-                      title="Copy the constants (tab-separated, full precision)"
-                      onClick={() =>
-                        copy(
-                          'eng',
-                          constants
-                            .flatMap((group) =>
-                              group.items.map(([symbol, value]) => `${symbol}\t${value}`)
-                            )
-                            .join('\n')
+                      title="Adds these effective properties to the modeler as an orthotropic material, to use in the next homogenization step."
+                      onClick={() => {
+                        if (
+                          unreliable.size > 0 &&
+                          !window.confirm(
+                            'This cell is not periodic in every direction: some constants describe a layer with free faces, not the material. Use them as a material anyway?'
+                          )
                         )
-                      }
+                          return;
+                        importedCount.current += 1;
+                        onUseAsMaterial({
+                          label: `Homogenized phase ${importedCount.current}`,
+                          orthotropic: orthotropicFromResults(res)
+                        });
+                      }}
                     >
-                      {copied === 'eng' ? 'Copied' : 'Copy'}
+                      Use as orthotropic material
                     </button>
-                  </h3>
-                  <div className="fv-constants">
-                    {constants.map((group) => (
-                      <div key={group.name} className="fv-const-group">
-                        <div className="field-label">
-                          {group.name}
-                          <span className="unit">{group.unit}</span>
-                        </div>
-                        <dl className="fv-kv">
-                          {group.items.map(([symbol, value]) => (
-                            <div key={symbol as string} style={{ display: 'contents' }}>
-                              <dt>
-                                <span className="sym">{(symbol as string).charAt(0)}</span>
-                                <sub>{(symbol as string).slice(1)}</sub>
-                              </dt>
-                              <dd className="mono">{group.fmt.format(value as number)}</dd>
-                            </div>
-                          ))}
-                        </dl>
+                  )}
+                  <div className="fv-split">
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-haspopup="menu"
+                      aria-expanded={exportOpen}
+                      onClick={() => setExportOpen((open) => !open)}
+                    >
+                      Export ▾
+                    </button>
+                    {exportOpen && (
+                      <div className="fv-split-menu fv-menu-right" role="menu">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          title="C*, engineering constants and the bounds check in full precision"
+                          onClick={() => {
+                            setExportOpen(false);
+                            exportCsv();
+                          }}
+                        >
+                          Table (.csv)
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          title="C* and the engineering constants as booktabs tables"
+                          onClick={() => {
+                            setExportOpen(false);
+                            copyLatex();
+                          }}
+                        >
+                          {copied === 'tex' ? 'LaTeX copied' : 'Copy LaTeX tables'}
+                        </button>
                       </div>
-                    ))}
+                    )}
                   </div>
-                </section>
+                </div>
 
-                {boundsCheck && (
-                  <VerificationPanel
-                    check={boundsCheck}
-                    format={(x) => (isZero(x) ? '0' : fmtC.format(x))}
-                    unitLabel={units.stress}
-                    swappedShear={res.core !== 'python'}
-                  />
+                <div className="segmented fv-view-tabs" role="tablist" aria-label="Run view">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={runView === 'summary'}
+                    aria-pressed={runView === 'summary'}
+                    onClick={() => setRunView('summary')}
+                  >
+                    Results
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={runView === 'steps'}
+                    aria-pressed={runView === 'steps'}
+                    disabled={res.core !== 'python'}
+                    title={
+                      res.core === 'python'
+                        ? 'Walk through the formulation with the intermediate values of each step'
+                        : 'Available for runs with the Python core'
+                    }
+                    onClick={() => setRunView('steps')}
+                  >
+                    Step by step
+                  </button>
+                </div>
+
+                {unreliable.size > 0 && (
+                  <div role="note" className="notice notice-warn">
+                    The cell is not periodic in{' '}
+                    {[
+                      runPeriodicity && !runPeriodicity.horizontal && 'x₂',
+                      runPeriodicity && !runPeriodicity.vertical && 'x₃'
+                    ]
+                      .filter(Boolean)
+                      .join(' and ')}
+                    : those faces are free, so the struck-out constants describe a layer and its
+                    supports, not the material (they change with the mesh).
+                  </div>
                 )}
-              </div>
+
+                {runView === 'steps' && res.core === 'python' ? (
+                  <div id="fvdam-steps">
+                    <Suspense
+                      fallback={<p className="fv-status">Loading the step-by-step view…</p>}
+                    >
+                      <StepByStep
+                        fvtText={res.fvtText}
+                        nSubvolumes={elements.state.length}
+                        stressUnit={units.stress}
+                        phaseColors={materials.state.map((_, index) =>
+                          materialColor(meshData, index)
+                        )}
+                      />
+                    </Suspense>
+                  </div>
+                ) : (
+                  <div id="fvdam-results" className="fv-results-grid">
+                    <section className="panel" aria-labelledby="fv-c-title">
+                      <h3 className="panel-title" id="fv-c-title">
+                        Effective stiffness C*
+                        <small>{units.stress ? `${units.stress}, ` : ''}Voigt notation</small>
+                        <span style={{ flex: 1 }} />
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => copy('C', C.map((row) => row.join('\t')).join('\n'))}
+                          title="Copy the 6×6 matrix (tab-separated, full precision)"
+                        >
+                          {copied === 'C' ? 'Copied' : 'Copy matrix'}
+                        </button>
+                      </h3>
+                      <div className="fv-table-wrap">
+                        <table className="fv-matrix mono">
+                          <thead>
+                            <tr>
+                              <th aria-label="Row" />
+                              {VOIGT.map((index) => (
+                                <th key={index} scope="col">
+                                  {index}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {C.map((row, i) => (
+                              <tr key={i}>
+                                <th scope="row">{VOIGT[i]}</th>
+                                {row.map((value, j) => (
+                                  <td
+                                    key={j}
+                                    data-diag={i === j}
+                                    data-zero={isZero(value)}
+                                    title={`C*${VOIGT[i]}${VOIGT[j]} = ${value}`}
+                                  >
+                                    {isZero(value) ? '0' : fmtC.format(value)}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </section>
+
+                    <section className="panel" aria-labelledby="fv-eng-title">
+                      <h3 className="panel-title" id="fv-eng-title">
+                        Engineering constants
+                        <span style={{ flex: 1 }} />
+                        <button
+                          type="button"
+                          className="btn"
+                          title="Copy the constants (tab-separated, full precision)"
+                          onClick={() =>
+                            copy(
+                              'eng',
+                              constants
+                                .flatMap((group) =>
+                                  group.items.map(([symbol, value]) => `${symbol}\t${value}`)
+                                )
+                                .join('\n')
+                            )
+                          }
+                        >
+                          {copied === 'eng' ? 'Copied' : 'Copy'}
+                        </button>
+                      </h3>
+                      <div className="fv-constants">
+                        {constants.map((group) => (
+                          <div key={group.name} className="fv-const-group">
+                            <div className="field-label">
+                              {group.name}
+                              <span className="unit">{group.unit}</span>
+                            </div>
+                            <dl className="fv-kv">
+                              {group.items.map(([symbol, value]) => (
+                                <div key={symbol as string} style={{ display: 'contents' }}>
+                                  <dt>
+                                    <span className="sym">{(symbol as string).charAt(0)}</span>
+                                    <sub>{(symbol as string).slice(1)}</sub>
+                                  </dt>
+                                  <dd
+                                    className="mono"
+                                    data-unreliable={isUnreliable(symbol as string) || undefined}
+                                    title={
+                                      isUnreliable(symbol as string)
+                                        ? 'Not a material property here: the cell is not periodic in this direction'
+                                        : undefined
+                                    }
+                                  >
+                                    {group.fmt.format(value as number)}
+                                  </dd>
+                                </div>
+                              ))}
+                            </dl>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+
+                    {boundsCheck && (
+                      <VerificationPanel
+                        check={boundsCheck}
+                        format={(x) => (isZero(x) ? '0' : fmtC.format(x))}
+                        unitLabel={units.stress}
+                        swappedShear={res.core !== 'python'}
+                      />
+                    )}
+                  </div>
+                )}
+              </>
             )}
           </>
         )}

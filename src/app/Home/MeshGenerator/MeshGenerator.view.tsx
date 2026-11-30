@@ -15,14 +15,17 @@ import Viewport, { gridStep, Tool, ViewportHandle } from './Viewport';
 import { ConsolePanel, Step, StepBar } from './Workbench';
 import { CELL_TEMPLATES, paramError, TemplateParam } from './templates';
 import { markTyping } from './typing';
-import InclusionsEditor from './InclusionsEditor';
-import { newInclusion, previewShapes } from './inclusions';
 import {
-  ORTHO_ROWS,
-  orthoSymbol,
-  orthotropicFromIsotropic,
-  swapOrthotropicAxes
-} from './orthotropic';
+  IInclusion,
+  isFull,
+  meshEstimate,
+  newInclusion,
+  previewShapes,
+  radiusOf
+} from './inclusions';
+import { CircleDialog, ConvertDialog, MaterialDialog, RegionDialog } from './EditDialogs';
+import { restrainedGroups, SUPPORT_MODES } from './supports';
+import { IMeshMaterial } from './MeshGenerator.model';
 
 const SHORTCUTS: [string, string][] = [
   ['Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y)', 'Undo / redo'],
@@ -41,19 +44,13 @@ const SHORTCUTS: [string, string][] = [
 ];
 
 const GENERATING = 'Generating mesh...';
+const SUPPORT_SHORT: Record<string, string> = { central: 'auto', border: 'border', none: 'manual' };
 
 // número curto para resumos (ex.: 4000, 0.15, 12.5)
 function short(value: number | null | undefined, digits = 6) {
   if (value === null || value === undefined || Number.isNaN(value)) return '—';
   return Number(value.toPrecision(digits)).toString();
 }
-
-const SUPPORTS: { value: string; label: string; hint: string }[] = [
-  { value: 'none', label: 'None', hint: 'No restrained face (FVDAM needs at least one)' },
-  { value: 'central', label: 'Central', hint: 'Restrain a face near the center of the cell' },
-  { value: 'border', label: 'Border', hint: 'Restrain faces on the cell border' },
-  { value: 'edges', label: 'Edges', hint: 'Restrain faces at the cell edges' }
-];
 
 function Section({
   id,
@@ -99,6 +96,9 @@ function MeshGeneratorView({
   generateFvtFile,
   generateJsonFile,
   supportType,
+  borderDirections,
+  meshMethod,
+  fittedN,
   supportedFaces,
   periodicity,
   correctedFacesIds,
@@ -122,15 +122,27 @@ function MeshGeneratorView({
   const stress = unitSuffix(units.stress);
   const hasCell = (unitCellWidth.state || 0) > 0 && (unitCellHeight.state || 0) > 0;
   const generating = loadingMessages.includes(GENERATING);
-  // malha ajustada ao contorno: a célula é descrita pelas inclusões, sem regiões
-  const fitted = elementMaterials !== null;
-  const canGenerate = hasCell && (regions.state.length > 0 || fitted) && !generating;
+  // malha ajustada: retângulos e círculos pelo pacote Python
+  const fitted = meshMethod.state === 'fitted';
+  const circles = inclusionSetup.state.inclusions;
+  const canGenerate =
+    hasCell && (regions.state.length > 0 || (fitted && circles.length > 0)) && !generating;
 
   const hasMesh = elements.state.length > 0;
   const blockersText = validation.blockers.join('\n');
 
   // seleção só da interface: não altera o modelo salvo no .json
-  const [openMaterialId, setOpenMaterialId] = useState<string | null>(null);
+  // diálogo de edição aberto (material, retângulo ou círculo), com o rascunho; id null = novo
+  type Editing =
+    | { kind: 'material'; id: string | null; draft: IMeshMaterial }
+    | { kind: 'region'; id: string | null; draft: IMeshRegion }
+    | { kind: 'circle'; id: string | null; draft: IInclusion };
+  const [editing, setEditing] = useState<Editing | null>(null);
+  // escolhendo o centro do círculo no desenho (o diálogo some até o clique)
+  const [pickingCenter, setPickingCenter] = useState(false);
+  const [convert, setConvert] = useState<{ method: 'grid' | 'slices'; n: number | null } | null>(
+    null
+  );
   const [selectedRegionId, setSelectedRegionId] = useState<string | null>(null);
   const [regionQuery, setRegionQuery] = useState('');
   const [regionMaterialFilter, setRegionMaterialFilter] = useState('');
@@ -139,19 +151,15 @@ function MeshGeneratorView({
   const sendRef = useRef<HTMLButtonElement>(null);
   const [tool, setTool] = useState<Tool>('select');
   const [showShortcuts, setShowShortcuts] = useState(false);
-  // editor de inclusões aberto, inclusão em edição e escolha do centro no desenho
-  const [showInclusions, setShowInclusions] = useState(false);
-  const [activeInclusionId, setActiveInclusionId] = useState<string | null>(null);
-  const [pickingInclusionId, setPickingInclusionId] = useState<string | null>(null);
 
   // seções da barra lateral: abertas por padrão; os modelos de célula só quando não há célula
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
     template: !hasCell,
     cell: true,
     materials: true,
-    regions: true,
-    boundary: true,
-    mesh: true
+    geometry: true,
+    mesh: true,
+    supports: true
   });
   const toggleSection = (id: string) => setOpenSections((prev) => ({ ...prev, [id]: !prev[id] }));
   function focusSection(id: string) {
@@ -192,37 +200,34 @@ function MeshGeneratorView({
 
   function addRegion() {
     if (!unitCellWidth.state || !unitCellHeight.state) return;
-    const newRegions = [...regions.state];
-    const id = generateUuid();
-    newRegions.push({
-      id,
-      label: 'Region ' + (newRegions.length + 1),
-      collapsed: false,
-      showMaterialsDropdown: false,
-      width: 0,
-      height:
-        (newRegions[newRegions.length - 1]?.x + newRegions[newRegions.length - 1]?.width >=
-          unitCellWidth.state &&
-        2 * newRegions[newRegions.length - 1]?.height + newRegions[newRegions.length - 1]?.y >=
-          unitCellHeight.state
-          ? unitCellHeight.state -
-            newRegions[newRegions.length - 1]?.y -
-            newRegions[newRegions.length - 1]?.height
-          : newRegions[newRegions.length - 1]?.height) || 0,
-      x:
-        (newRegions[newRegions.length - 1]?.x + newRegions[newRegions.length - 1]?.width >=
-        unitCellWidth.state
-          ? 0
-          : newRegions[newRegions.length - 1]?.x + newRegions[newRegions.length - 1]?.width) || 0,
-      y:
-        (newRegions[newRegions.length - 1]?.x + newRegions[newRegions.length - 1]?.width >=
-        unitCellWidth.state
-          ? newRegions[newRegions.length - 1]?.y + newRegions[newRegions.length - 1]?.height
-          : newRegions[newRegions.length - 1]?.y) || 0,
-      materialId: ''
-    });
-    regions.set(newRegions);
-    setSelectedRegionId(id);
+    const last = regions.state[regions.state.length - 1];
+    const W = unitCellWidth.state;
+    const H = unitCellHeight.state;
+    // logo depois do último retângulo (ou a célula inteira, no primeiro)
+    const draft: IMeshRegion = last
+      ? {
+          id: generateUuid(),
+          label: 'Region ' + (regions.state.length + 1),
+          collapsed: true,
+          showMaterialsDropdown: false,
+          x: last.x + last.width >= W ? 0 : last.x + last.width,
+          y: last.x + last.width >= W ? Math.min(last.y + last.height, H) : last.y,
+          width: last.x + last.width >= W ? W : Math.max(0, W - last.x - last.width),
+          height: last.x + last.width >= W ? Math.max(0, H - last.y - last.height) : last.height,
+          materialId: last.materialId
+        }
+      : {
+          id: generateUuid(),
+          label: 'Region 1',
+          collapsed: true,
+          showMaterialsDropdown: false,
+          x: 0,
+          y: 0,
+          width: W,
+          height: H,
+          materialId: materials.state[0]?.id ?? ''
+        };
+    setEditing({ kind: 'region', id: null, draft });
   }
 
   function duplicateRegion(region: IMeshRegion) {
@@ -246,22 +251,88 @@ function MeshGeneratorView({
   }
 
   function addMaterial() {
-    const newMaterials = [...materials.state];
-    const id = generateUuid();
-    newMaterials.push({
-      id,
-      label: 'Material ' + (newMaterials.length + 1),
-      color: generateColor(),
-      poisson: null,
-      young: null,
-      collapsed: false
+    setEditing({
+      kind: 'material',
+      id: null,
+      draft: {
+        id: generateUuid(),
+        label: 'Material ' + (materials.state.length + 1),
+        color: generateColor(),
+        poisson: null,
+        young: null,
+        collapsed: true
+      }
     });
-    materials.set(newMaterials);
-    setOpenMaterialId(id);
   }
 
-  function updateMaterial(id: string, changes: Partial<(typeof materials.state)[number]>) {
-    materials.set(materials.state.map((mat) => (mat.id === id ? { ...mat, ...changes } : mat)));
+  function addCircle() {
+    if (!hasCell) return;
+    const s = inclusionSetup.state;
+    // material sugerido: um que nenhum retângulo usa (a fibra); senão, o último
+    const used = new Set([s.matrixMaterialId, ...regions.state.map((r) => r.materialId)]);
+    const material =
+      materials.state.find((m) => !used.has(m.id)) ?? materials.state[materials.state.length - 1];
+    setEditing({
+      kind: 'circle',
+      id: null,
+      draft: newInclusion(
+        s.inclusions.length + 1,
+        unitCellWidth.state as number,
+        unitCellHeight.state as number,
+        material?.id ?? ''
+      )
+    });
+  }
+
+  // aplica o rascunho do diálogo aberto (um passo de desfazer)
+  function applyEditing() {
+    if (!editing) return;
+    if (editing.kind === 'material') {
+      const d = editing.draft;
+      materials.set(
+        editing.id
+          ? materials.state.map((m) => (m.id === editing.id ? d : m))
+          : [...materials.state, d]
+      );
+    } else if (editing.kind === 'region') {
+      const d = editing.draft;
+      regions.set(
+        editing.id ? regions.state.map((r) => (r.id === editing.id ? d : r)) : [...regions.state, d]
+      );
+      setSelectedRegionId(d.id);
+    } else {
+      const d = editing.draft;
+      const s = inclusionSetup.state;
+      inclusionSetup.set({
+        ...s,
+        // primeiro círculo: a matriz é o material do primeiro retângulo (ou outro material)
+        matrixMaterialId:
+          s.matrixMaterialId ||
+          regions.state[0]?.materialId ||
+          materials.state.find((m) => m.id !== d.materialId)?.id ||
+          '',
+        inclusions: editing.id
+          ? s.inclusions.map((inc) => (inc.id === editing.id ? d : inc))
+          : [...s.inclusions, d]
+      });
+    }
+    setEditing(null);
+  }
+
+  function deleteEditing() {
+    if (!editing?.id) return;
+    if (editing.kind === 'material') {
+      materials.set(materials.state.filter((m) => m.id !== editing.id));
+    } else if (editing.kind === 'region') {
+      regions.set(regions.state.filter((r) => r.id !== editing.id));
+      setSelectedRegionId(null);
+    } else {
+      inclusionSetup.set({
+        ...inclusionSetup.state,
+        inclusions: inclusionSetup.state.inclusions.filter((inc) => inc.id !== editing.id)
+      });
+    }
+    setEditing(null);
   }
 
   const materialOptions = materials.state.map((material) => (
@@ -297,36 +368,30 @@ function MeshGeneratorView({
     const { model, warning } = template.build(values as Record<string, number>);
     applyTemplate(model, template.label);
     setSelectedRegionId(null);
-    setOpenMaterialId(null);
+    setEditing(null);
     setTemplateWarning(warning ?? null);
     if (warning) log('warn', warning);
-    setOpenSections((prev) => ({ ...prev, template: false, cell: true, regions: true }));
+    setOpenSections((prev) => ({ ...prev, template: false, cell: true, geometry: true }));
   }
 
   // ---------- etapas ----------
   const uncovered = validation.blockers.find((b) => b.includes('not inside any region'));
+  const periodicText =
+    [periodicity.state.horizontal && 'x₂', periodicity.state.vertical && 'x₃']
+      .filter(Boolean)
+      .join(', ') || 'none';
+  const groups = restrainedGroups(supportedFaces.state, correctedFacesIds.state);
   const steps: Step[] = [
     {
-      id: 'geometry',
-      label: 'Geometry',
-      state:
-        !unitCellWidth.state && !unitCellHeight.state
-          ? 'pending'
-          : !hasCell || (regions.state.length === 0 && !fitted)
-          ? 'error'
-          : 'ok',
+      id: 'cell',
+      label: 'Cell',
+      state: !unitCellWidth.state && !unitCellHeight.state ? 'pending' : !hasCell ? 'error' : 'ok',
       detail: !hasCell
         ? 'set the cell size'
-        : fitted
-        ? `${short(unitCellWidth.state, 4)} × ${short(unitCellHeight.state, 4)}${
-            units.length ? ' ' + units.length : ''
-          } · fitted mesh`
-        : regions.state.length === 0
-        ? 'add regions'
         : `${short(unitCellWidth.state, 4)} × ${short(unitCellHeight.state, 4)}${
             units.length ? ' ' + units.length : ''
-          } · ${regions.state.length} regions`,
-      onClick: () => focusSection(hasCell ? 'regions' : 'cell')
+          }${periodicText === 'x₂, x₃' ? '' : ` · periodic ${periodicText}`}`,
+      onClick: () => focusSection('cell')
     },
     {
       id: 'materials',
@@ -334,8 +399,7 @@ function MeshGeneratorView({
       state:
         materials.state.length === 0
           ? 'pending'
-          : Object.keys(validation.materialErrors).length > 0 ||
-            Object.keys(validation.regionErrors).length > 0
+          : Object.keys(validation.materialErrors).length > 0
           ? 'error'
           : 'ok',
       detail:
@@ -343,16 +407,31 @@ function MeshGeneratorView({
           ? 'add materials'
           : Object.keys(validation.materialErrors).length > 0
           ? 'check E and ν'
-          : Object.keys(validation.regionErrors).length > 0
-          ? `${Object.keys(validation.regionErrors).length} regions without material`
           : `${materials.state.length} phases`,
-      onClick: () =>
-        focusSection(
-          Object.keys(validation.regionErrors).length > 0 &&
-            Object.keys(validation.materialErrors).length === 0
-            ? 'regions'
-            : 'materials'
-        )
+      onClick: () => focusSection('materials')
+    },
+    {
+      id: 'geometry',
+      label: 'Geometry',
+      state: !hasCell
+        ? 'pending'
+        : regions.state.length === 0 && circles.length === 0
+        ? 'pending'
+        : Object.keys(validation.regionErrors).length > 0
+        ? 'error'
+        : 'ok',
+      detail:
+        regions.state.length === 0 && circles.length === 0
+          ? 'add rectangles or circles'
+          : Object.keys(validation.regionErrors).length > 0
+          ? `${Object.keys(validation.regionErrors).length} rectangles without material`
+          : [
+              regions.state.length > 0 && `${regions.state.length} rect.`,
+              circles.length > 0 && `${circles.length} circle${circles.length === 1 ? '' : 's'}`
+            ]
+              .filter(Boolean)
+              .join(' · '),
+      onClick: () => focusSection('geometry')
     },
     {
       id: 'mesh',
@@ -374,26 +453,19 @@ function MeshGeneratorView({
         ? 'out of date'
         : uncovered
         ? 'subvolumes outside regions'
-        : `${elements.state.length} subvolumes`,
+        : `${fitted ? 'fitted' : 'structured'} · ${elements.state.length}`,
       onClick: () => focusSection('mesh')
     },
     {
-      id: 'boundary',
-      label: 'Boundary',
+      id: 'supports',
+      label: 'Supports',
       state: !hasMesh ? 'pending' : supportedFaces.state.length === 0 ? 'error' : 'ok',
       detail: !hasMesh
-        ? `${SUPPORTS.find((x) => x.value === supportType.state)?.label ?? ''} support`
+        ? SUPPORT_SHORT[supportType.state] ?? ''
         : supportedFaces.state.length === 0
-        ? 'no restrained face'
-        : `${supportedFaces.state.length} restrained · periodic ${
-            [periodicity.state.horizontal && 'x₂', periodicity.state.vertical && 'x₃']
-              .filter(Boolean)
-              .join(', ') || 'none'
-          }`,
-      onClick: () => {
-        focusSection('boundary');
-        if (hasMesh) setTool('supports');
-      }
+        ? 'no face fixed'
+        : `${SUPPORT_SHORT[supportType.state] ?? ''} · ${groups} face${groups === 1 ? '' : 's'}`,
+      onClick: () => focusSection('supports')
     },
     {
       id: 'solve',
@@ -475,7 +547,7 @@ function MeshGeneratorView({
       }
       if (event.key === 'Escape') {
         setShowShortcuts(false);
-        setPickingInclusionId(null);
+        setPickingCenter(false);
         setSelectedRegionId(null);
         return;
       }
@@ -521,7 +593,7 @@ function MeshGeneratorView({
   // região escolhida no desenho: abre a lista e mostra a linha dela
   useEffect(() => {
     if (!selectedRegionId) return;
-    setOpenSections((prev) => (prev.regions ? prev : { ...prev, regions: true }));
+    setOpenSections((prev) => (prev.geometry ? prev : { ...prev, geometry: true }));
     window.setTimeout(() => {
       document
         .getElementById(`region-row-${selectedRegionId}`)
@@ -636,39 +708,75 @@ function MeshGeneratorView({
     </Section>
   );
 
-  // pré-visualização das inclusões no desenho, enquanto o editor está aberto
+  // círculos no desenho (o rascunho do círculo em edição no lugar do original)
+  const circleDraft = editing?.kind === 'circle' ? editing : null;
+  const shownSetup = useMemo(() => {
+    if (!circleDraft) return inclusionSetup.state;
+    const s = inclusionSetup.state;
+    return {
+      ...s,
+      inclusions: circleDraft.id
+        ? s.inclusions.map((inc) => (inc.id === circleDraft.id ? circleDraft.draft : inc))
+        : [...s.inclusions, circleDraft.draft]
+    };
+  }, [inclusionSetup.state, circleDraft]);
   const inclusionOverlay = useMemo(
     () =>
-      (showInclusions || stuffToShow.state.inclusions) && hasCell
+      (stuffToShow.state.inclusions !== false || circleDraft) && hasCell
         ? previewShapes(
-            inclusionSetup.state,
+            shownSetup,
             unitCellWidth.state as number,
             unitCellHeight.state as number,
             periodicity.state
           ).map((shape) => ({
             ...shape,
             color: materialById[shape.materialId]?.color ?? '#9aa3b2',
-            active: shape.inclusionId === activeInclusionId
+            active: !!circleDraft && shape.inclusionId === circleDraft.draft.id
           }))
         : [],
     [
-      showInclusions,
       stuffToShow.state.inclusions,
       hasCell,
-      inclusionSetup.state,
+      shownSetup,
       unitCellWidth.state,
       unitCellHeight.state,
       periodicity.state,
       materialById,
-      activeInclusionId
+      circleDraft
     ]
   );
-  const pickingInclusion = inclusionSetup.state.inclusions.find(
-    (inc) => inc.id === pickingInclusionId
-  );
+
+  // estimativa do tamanho da malha antes de gerar
+  const estimate = useMemo(() => {
+    if (!hasCell) return null;
+    if (fitted) {
+      // ladrilhos: a grade das bordas dos retângulos; cada círculo, ~2 ladrilhos
+      const e = meshEstimate(
+        regions.state.length > 0
+          ? regions.state
+          : [
+              {
+                id: 'cell',
+                label: '',
+                materialId: '',
+                x: 0,
+                y: 0,
+                width: unitCellWidth.state as number,
+                height: unitCellHeight.state as number,
+                collapsed: true,
+                showMaterialsDropdown: false
+              }
+            ]
+      );
+      // ladrilho de círculo: bloco central n² mais os anéis (~4n por camada, ~n camadas)
+      return (e.subvolumes + 4 * circles.length) * fittedN.state * fittedN.state;
+    }
+    if (regions.state.length === 0) return null;
+    return meshEstimate(regions.state).subvolumes * divisionsByRegion.state ** 2;
+  }, [hasCell, fitted, regions.state, circles.length, fittedN.state, divisionsByRegion.state]);
 
   const meshStats = hasMesh
-    ? `${elements.state.length} subvolumes · ${nodes.state.length} nodes · ${faces.state.length} faces · ${supportedFaces.state.length} restrained`
+    ? `${elements.state.length} subvolumes · ${nodes.state.length} nodes · ${faces.state.length} faces · ${groups} restrained`
     : 'No mesh yet';
 
   return (
@@ -703,7 +811,7 @@ function MeshGeneratorView({
           {templateSection}
           <Section
             id="cell"
-            title="Unit cell"
+            title="1 · Cell"
             open={openSections.cell}
             onToggle={() => toggleSection('cell')}
           >
@@ -737,26 +845,68 @@ function MeshGeneratorView({
                 />
               </div>
             </div>
+            <fieldset className="mg-fieldset">
+              <legend className="field-label">Periodic in</legend>
+              <div className="mg-inline">
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    id="horizontal"
+                    checked={periodicity.state.horizontal}
+                    onChange={() =>
+                      periodicity.set({
+                        ...periodicity.state,
+                        horizontal: !periodicity.state.horizontal
+                      })
+                    }
+                  />
+                  x₂ (horizontal)
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    id="vertical"
+                    checked={periodicity.state.vertical}
+                    onChange={() =>
+                      periodicity.set({
+                        ...periodicity.state,
+                        vertical: !periodicity.state.vertical
+                      })
+                    }
+                  />
+                  x₃ (vertical)
+                </label>
+              </div>
+            </fieldset>
+            {(!periodicity.state.horizontal || !periodicity.state.vertical) && (
+              <div className="notice notice-warn">
+                Not periodic in {!periodicity.state.vertical ? 'x₃' : 'x₂'}
+                {!periodicity.state.vertical && !periodicity.state.horizontal ? ' and x₂' : ''}:
+                those faces are free, so the cell behaves as a layer. The constants that involve
+                that direction will not be material properties (they change with the mesh).
+              </div>
+            )}
           </Section>
 
           <Section
             id="materials"
-            title="Materials"
+            title="2 · Materials"
             count={materials.state.length}
             open={openSections.materials}
             onToggle={() => toggleSection('materials')}
           >
-            <div className="mg-list">
+            <ul className="mg-region-list" aria-label="Materials">
               {materials.state.map((material) => {
-                const open = openMaterialId === material.id;
                 const errors = validation.materialErrors[material.id];
                 return (
-                  <div key={material.id} className="mg-item" data-open={open}>
+                  <li key={material.id}>
                     <button
                       type="button"
-                      className="mg-item-head"
-                      aria-expanded={open}
-                      onClick={() => setOpenMaterialId(open ? null : material.id)}
+                      className="mg-region-row"
+                      title={`Edit ${material.label}`}
+                      onClick={() =>
+                        setEditing({ kind: 'material', id: material.id, draft: { ...material } })
+                      }
                     >
                       <span className="swatch" style={{ backgroundColor: material.color }} />
                       <span className="mg-item-label">{material.label}</span>
@@ -766,9 +916,7 @@ function MeshGeneratorView({
                         ) : material.orthotropic ? (
                           <>
                             ortho · <span className="sym">E</span>
-                            <sub>2</sub> {short(material.orthotropic.E2)} ·{' '}
-                            <span className="sym">E</span>
-                            <sub>3</sub> {short(material.orthotropic.E3)}
+                            <sub>2</sub> {short(material.orthotropic.E2)}
                           </>
                         ) : (
                           <>
@@ -778,221 +926,37 @@ function MeshGeneratorView({
                         )}
                       </span>
                     </button>
-                    {open && (
-                      <div className="mg-item-body">
-                        <div className="field">
-                          <label htmlFor={`material-${material.id}-label`}>Name</label>
-                          <input
-                            type="text"
-                            id={`material-${material.id}-label`}
-                            value={material.label}
-                            onChange={(event) =>
-                              updateMaterial(material.id, { label: event.target.value })
-                            }
-                          />
-                        </div>
-                        <div className="field">
-                          <span className="field-label" id={`material-${material.id}-type`}>
-                            Type
-                          </span>
-                          <div
-                            className="segmented"
-                            role="group"
-                            aria-labelledby={`material-${material.id}-type`}
-                          >
-                            <button
-                              type="button"
-                              aria-pressed={!material.orthotropic}
-                              onClick={() =>
-                                material.orthotropic &&
-                                updateMaterial(material.id, {
-                                  orthotropic: undefined,
-                                  young: material.young ?? material.orthotropic.E2,
-                                  poisson: material.poisson ?? material.orthotropic.nu23
-                                })
-                              }
-                            >
-                              Isotropic
-                            </button>
-                            <button
-                              type="button"
-                              aria-pressed={!!material.orthotropic}
-                              title="Principal axes aligned with the cell. Python core only."
-                              onClick={() =>
-                                !material.orthotropic &&
-                                updateMaterial(material.id, {
-                                  orthotropic: orthotropicFromIsotropic(
-                                    material.young,
-                                    material.poisson
-                                  )
-                                })
-                              }
-                            >
-                              Orthotropic
-                            </button>
-                          </div>
-                        </div>
-                        {material.orthotropic ? (
-                          <>
-                            <p className="muted mg-hint">
-                              Axes: 1 = out of plane (continuous direction), 2 = horizontal, 3 =
-                              vertical. ν<sub>ij</sub> is the contraction along j under tension
-                              along i. Solved by the Python core only.
-                            </p>
-                            {ORTHO_ROWS.map((row) => (
-                              <div key={row.kind} className="mg-ortho-row">
-                                {row.keys.map((key) => {
-                                  const [symbol, index] = orthoSymbol(key);
-                                  const orthotropic = material.orthotropic;
-                                  if (!orthotropic) return null;
-                                  return (
-                                    <div className="field" key={key}>
-                                      <label htmlFor={`material-${material.id}-${key}`}>
-                                        <span className="sym">{symbol}</span>
-                                        <sub>{index}</sub>
-                                        {row.kind !== 'nu' && stress}
-                                      </label>
-                                      <NumberField
-                                        id={`material-${material.id}-${key}`}
-                                        value={orthotropic[key]}
-                                        error={errors?.[key]}
-                                        onChange={(value) =>
-                                          updateMaterial(material.id, {
-                                            orthotropic: { ...orthotropic, [key]: value }
-                                          })
-                                        }
-                                      />
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            ))}
-                            {errors?.orthotropic && (
-                              <p className="field-error">{errors.orthotropic}</p>
-                            )}
-                            <div className="mg-inline">
-                              <span className="muted mg-hint">Swap axes (90° rotation):</span>
-                              {(
-                                [
-                                  [1, 2],
-                                  [1, 3],
-                                  [2, 3]
-                                ] as [1 | 2 | 3, 1 | 2 | 3][]
-                              ).map(([i, j]) => (
-                                <button
-                                  key={`${i}${j}`}
-                                  type="button"
-                                  className="btn"
-                                  title={`Exchange axes ${i} and ${j} (E, ν and G are remapped).`}
-                                  onClick={() =>
-                                    material.orthotropic &&
-                                    updateMaterial(material.id, {
-                                      orthotropic: swapOrthotropicAxes(material.orthotropic, i, j)
-                                    })
-                                  }
-                                >
-                                  {i}↔{j}
-                                </button>
-                              ))}
-                            </div>
-                          </>
-                        ) : (
-                          <div className="field-row">
-                            <div className="field">
-                              <label htmlFor={`material-${material.id}-young`}>
-                                Young <span className="sym">E</span>
-                                {stress}
-                              </label>
-                              <NumberField
-                                id={`material-${material.id}-young`}
-                                value={material.young}
-                                error={errors?.young}
-                                onChange={(value) => updateMaterial(material.id, { young: value })}
-                              />
-                            </div>
-                            <div className="field">
-                              <label htmlFor={`material-${material.id}-poisson`}>
-                                Poisson <span className="sym">ν</span>
-                              </label>
-                              <NumberField
-                                id={`material-${material.id}-poisson`}
-                                value={material.poisson}
-                                error={errors?.poisson}
-                                onChange={(value) =>
-                                  updateMaterial(material.id, { poisson: value })
-                                }
-                              />
-                            </div>
-                          </div>
-                        )}
-                        <div className="field">
-                          <label htmlFor={`material-${material.id}-color`}>Color</label>
-                          <div className="mg-inline">
-                            <input
-                              type="color"
-                              id={`material-${material.id}-color`}
-                              value={material.color}
-                              onChange={(event) =>
-                                updateMaterial(material.id, { color: event.target.value })
-                              }
-                            />
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              aria-label="Random color"
-                              title="Random color"
-                              onClick={() =>
-                                updateMaterial(material.id, { color: generateColor() })
-                              }
-                            >
-                              <Icon icon="refresh" color="currentColor" size="14px" />
-                            </button>
-                          </div>
-                        </div>
-                        <div className="mg-item-actions">
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={() => {
-                              materials.set(
-                                materials.state.filter((mat) => mat.id !== material.id)
-                              );
-                              setOpenMaterialId(null);
-                            }}
-                          >
-                            <Icon icon="trash" color="currentColor" size="14px" />
-                            Delete material
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
             <button type="button" className="btn btn-block" onClick={addMaterial}>
               + Add material
             </button>
           </Section>
 
           <Section
-            id="regions"
-            title="Regions"
-            count={regions.state.length}
-            open={openSections.regions}
-            onToggle={() => toggleSection('regions')}
+            id="geometry"
+            title="3 · Geometry"
+            count={regions.state.length + circles.length}
+            open={openSections.geometry}
+            onToggle={() => toggleSection('geometry')}
           >
+            <div className="mg-subhead">
+              <span className="field-label">Rectangles</span>
+              <span className="mg-count mono">{regions.state.length}</span>
+            </div>
             {regions.state.length > 6 && (
               <div className="field-row">
                 <input
                   type="text"
-                  aria-label="Filter regions by name"
+                  aria-label="Filter rectangles by name"
                   placeholder="Filter by name…"
                   value={regionQuery}
                   onChange={(event) => setRegionQuery(event.target.value)}
                 />
                 <select
-                  aria-label="Filter regions by material"
+                  aria-label="Filter rectangles by material"
                   value={regionMaterialFilter}
                   onChange={(event) => setRegionMaterialFilter(event.target.value)}
                 >
@@ -1001,14 +965,8 @@ function MeshGeneratorView({
                 </select>
               </div>
             )}
-            {fitted && (
-              <p className="muted mg-hint">
-                Fitted mesh: the circles come from the inclusions (Circles…), and each subvolume
-                carries its own material. Generate regions in Circles… to go back to rectangles.
-              </p>
-            )}
             {regions.state.length > 0 && (
-              <ul className="mg-region-list" aria-label="Regions">
+              <ul className="mg-region-list" aria-label="Rectangles">
                 {filteredRegions.map((region) => {
                   const material = materialById[region.materialId];
                   const selected = region.id === selectedRegionId;
@@ -1018,8 +976,11 @@ function MeshGeneratorView({
                         type="button"
                         className="mg-region-row"
                         aria-pressed={selected}
-                        title={region.label}
+                        title={`${region.label}: click to select, double-click to edit`}
                         onClick={() => setSelectedRegionId(selected ? null : region.id)}
+                        onDoubleClick={() =>
+                          setEditing({ kind: 'region', id: region.id, draft: { ...region } })
+                        }
                       >
                         <span
                           className="swatch"
@@ -1039,299 +1000,246 @@ function MeshGeneratorView({
                 })}
                 {filteredRegions.length === 0 && (
                   <li className="muted" style={{ padding: '6px 8px' }}>
-                    No region matches the filter.
+                    No rectangle matches the filter.
                   </li>
                 )}
               </ul>
             )}
-
-            {selectedRegion && !showInclusions && (
-              <div className="mg-editor" aria-label={`Edit ${selectedRegion.label}`}>
-                <div className="mg-editor-head">
-                  <span className="eyebrow">Selected region</span>
-                  <div className="mg-inline">
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label={`Duplicate ${selectedRegion.label}`}
-                      title="Duplicate region"
-                      onClick={() => duplicateRegion(selectedRegion)}
-                    >
-                      <Icon icon="copy" color="currentColor" size="14px" />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label={`Delete ${selectedRegion.label}`}
-                      title="Delete region"
-                      onClick={() => {
-                        regions.set(regions.state.filter((reg) => reg.id !== selectedRegion.id));
-                        setSelectedRegionId(null);
-                      }}
-                    >
-                      <Icon icon="trash" color="currentColor" size="14px" />
-                    </button>
-                  </div>
-                </div>
-                <div className="field">
-                  <label htmlFor={`region-${selectedRegion.id}-label`}>Name</label>
-                  <input
-                    type="text"
-                    id={`region-${selectedRegion.id}-label`}
-                    value={selectedRegion.label}
-                    onChange={(event) =>
-                      updateRegion(selectedRegion.id, { label: event.target.value })
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor={`region-${selectedRegion.id}-material`}>Material</label>
-                  <select
-                    id={`region-${selectedRegion.id}-material`}
-                    value={selectedRegion.materialId}
-                    aria-invalid={validation.regionErrors[selectedRegion.id] ? true : undefined}
-                    onChange={(event) =>
-                      updateRegion(selectedRegion.id, { materialId: event.target.value })
-                    }
-                  >
-                    <option value="">Choose…</option>
-                    {materialOptions}
-                  </select>
-                  {validation.regionErrors[selectedRegion.id] && (
-                    <div role="alert" className="field-error">
-                      {validation.regionErrors[selectedRegion.id]}
-                    </div>
-                  )}
-                </div>
-                <div className="field-row">
-                  <div className="field">
-                    <label htmlFor={`region-${selectedRegion.id}-x`}>x₀{len}</label>
-                    <NumberField
-                      id={`region-${selectedRegion.id}-x`}
-                      emptyValue={0}
-                      value={selectedRegion.x}
-                      onChange={(value) => updateRegion(selectedRegion.id, { x: value ?? 0 })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor={`region-${selectedRegion.id}-y`}>y₀{len}</label>
-                    <NumberField
-                      id={`region-${selectedRegion.id}-y`}
-                      emptyValue={0}
-                      value={selectedRegion.y}
-                      onChange={(value) => updateRegion(selectedRegion.id, { y: value ?? 0 })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor={`region-${selectedRegion.id}-width`}>Width{len}</label>
-                    <NumberField
-                      id={`region-${selectedRegion.id}-width`}
-                      emptyValue={0}
-                      value={selectedRegion.width}
-                      onChange={(newValue) => {
-                        let value = newValue ?? 0;
-                        if (unitCellWidth.state && selectedRegion.x + value > unitCellWidth.state) {
-                          value = unitCellWidth.state - selectedRegion.x;
-                        }
-                        updateRegion(selectedRegion.id, { width: value });
-                      }}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor={`region-${selectedRegion.id}-height`}>Height{len}</label>
-                    <NumberField
-                      id={`region-${selectedRegion.id}-height`}
-                      emptyValue={0}
-                      value={selectedRegion.height}
-                      onChange={(value) => updateRegion(selectedRegion.id, { height: value ?? 0 })}
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {showInclusions && hasCell ? (
-              <InclusionsEditor
-                setup={inclusionSetup}
-                periodicity={periodicity.state}
-                divisionsByRegion={divisionsByRegion.state}
-                materials={materials.state}
-                cellW={unitCellWidth.state as number}
-                cellH={unitCellHeight.state as number}
-                len={len}
-                lengthUnit={units.length}
-                activeId={activeInclusionId}
-                setActiveId={setActiveInclusionId}
-                pickingId={pickingInclusionId}
-                setPickingId={(id) => {
-                  setPickingInclusionId(id);
-                  if (id) setTool('select');
-                }}
-                onGenerate={() => {
-                  generateInclusions();
-                  setSelectedRegionId(null);
-                  setPickingInclusionId(null);
-                }}
-                onClose={() => {
-                  setShowInclusions(false);
-                  setPickingInclusionId(null);
-                }}
-              />
-            ) : (
-              <div className="field-row">
+            {selectedRegion && (
+              <div
+                className="mg-inline mg-selected"
+                aria-label={`Selected: ${selectedRegion.label}`}
+              >
+                <span className="muted mg-hint" style={{ marginRight: 'auto' }}>
+                  {selectedRegion.label}
+                </span>
                 <button
                   type="button"
                   className="btn"
-                  onClick={addRegion}
-                  disabled={!unitCellWidth.state || !unitCellHeight.state}
-                >
-                  + Rectangle
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={
-                    !unitCellWidth.state || !unitCellHeight.state || materials.state.length === 0
-                  }
-                  onClick={() => {
-                    setShowInclusions(true);
-                    setSelectedRegionId(null);
-                    if (inclusionSetup.state.inclusions.length === 0 && hasCell) {
-                      // primeira inclusão já posta no centro, com a matriz e o reforço sugeridos
-                      const [first, second] = materials.state;
-                      const inclusion = newInclusion(
-                        1,
-                        unitCellWidth.state as number,
-                        unitCellHeight.state as number,
-                        (second ?? first)?.id ?? ''
-                      );
-                      inclusionSetup.set({
-                        ...inclusionSetup.state,
-                        matrixMaterialId: inclusionSetup.state.matrixMaterialId || first?.id || '',
-                        inclusions: [inclusion]
-                      });
-                      setActiveInclusionId(inclusion.id);
-                    }
-                  }}
-                >
-                  + Circles…
-                </button>
-              </div>
-            )}
-          </Section>
-
-          <Section
-            id="boundary"
-            title="Boundary conditions"
-            open={openSections.boundary}
-            onToggle={() => toggleSection('boundary')}
-          >
-            <fieldset className="mg-fieldset">
-              <legend className="field-label">Support</legend>
-              {SUPPORTS.map((support) => (
-                <label key={support.value} className="check" title={support.hint}>
-                  <input
-                    type="radio"
-                    id={`${support.value}Support`}
-                    name="support"
-                    value={support.value}
-                    checked={supportType.state === support.value}
-                    onChange={() => {
-                      supportType.set(support.value);
-                      if (support.value !== 'none') {
-                        stuffToShow.set({ ...stuffToShow.state, supports: true });
-                      }
-                    }}
-                  />
-                  {support.label}
-                </label>
-              ))}
-            </fieldset>
-            <fieldset className="mg-fieldset">
-              <legend className="field-label">Periodicity</legend>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  id="horizontal"
-                  checked={periodicity.state.horizontal}
-                  onChange={() =>
-                    periodicity.set({
-                      ...periodicity.state,
-                      horizontal: !periodicity.state.horizontal
+                  onClick={() =>
+                    setEditing({
+                      kind: 'region',
+                      id: selectedRegion.id,
+                      draft: { ...selectedRegion }
                     })
                   }
-                />
-                Horizontal (x₂)
-              </label>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  id="vertical"
-                  checked={periodicity.state.vertical}
-                  onChange={() =>
-                    periodicity.set({ ...periodicity.state, vertical: !periodicity.state.vertical })
+                >
+                  Edit…
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={`Duplicate ${selectedRegion.label}`}
+                  title="Duplicate (Ctrl+D)"
+                  onClick={() => duplicateRegion(selectedRegion)}
+                >
+                  <Icon icon="copy" color="currentColor" size="14px" />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={`Delete ${selectedRegion.label}`}
+                  title="Delete (Del)"
+                  onClick={() => {
+                    regions.set(regions.state.filter((reg) => reg.id !== selectedRegion.id));
+                    setSelectedRegionId(null);
+                  }}
+                >
+                  <Icon icon="trash" color="currentColor" size="14px" />
+                </button>
+              </div>
+            )}
+            <button type="button" className="btn btn-block" onClick={addRegion} disabled={!hasCell}>
+              + Rectangle
+            </button>
+
+            <div className="mg-subhead">
+              <span className="field-label">Circles</span>
+              <span className="mg-count mono">{circles.length}</span>
+            </div>
+            {circles.length > 0 && (
+              <ul className="mg-region-list" aria-label="Circles">
+                {circles.map((inclusion, index) => {
+                  const material = materialById[inclusion.materialId];
+                  const r = hasCell
+                    ? radiusOf(
+                        inclusion,
+                        unitCellWidth.state as number,
+                        unitCellHeight.state as number
+                      )
+                    : NaN;
+                  return (
+                    <li key={inclusion.id}>
+                      <button
+                        type="button"
+                        className="mg-region-row"
+                        title={`Edit ${inclusion.label}`}
+                        onClick={() =>
+                          setEditing({ kind: 'circle', id: inclusion.id, draft: { ...inclusion } })
+                        }
+                      >
+                        <span
+                          className="swatch swatch-round"
+                          style={{ backgroundColor: material?.color ?? 'transparent' }}
+                        />
+                        <span className="mg-item-label">
+                          {inclusion.label || `Circle ${index + 1}`}
+                        </span>
+                        <span className="mg-item-meta mono">
+                          r {short(r, 4)}
+                          {isFull(inclusion)
+                            ? ''
+                            : ` · ${inclusion.startAngle}°→${inclusion.endAngle}°`}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            <button
+              type="button"
+              className="btn btn-block"
+              onClick={addCircle}
+              disabled={!hasCell || materials.state.length === 0}
+            >
+              + Circle
+            </button>
+            {(circles.length > 0 || regions.state.length === 0) && (
+              <div className="field">
+                <label htmlFor="matrixMaterial">Matrix (where no rectangle covers the cell)</label>
+                <select
+                  id="matrixMaterial"
+                  value={inclusionSetup.state.matrixMaterialId}
+                  onChange={(event) =>
+                    inclusionSetup.set({
+                      ...inclusionSetup.state,
+                      matrixMaterialId: event.target.value
+                    })
                   }
-                />
-                Vertical (x₃)
-              </label>
-            </fieldset>
-            <div className="mg-support-info">
-              <span className="muted">
-                {hasMesh
-                  ? `${supportedFaces.state.length} restrained face${
-                      supportedFaces.state.length === 1 ? '' : 's'
-                    }. The support type applies when the mesh is generated; then click faces in the view to add or remove supports.`
-                  : 'The support type applies when the mesh is generated.'}
-              </span>
+                >
+                  <option value="">None (rectangles cover the cell)</option>
+                  {materialOptions}
+                </select>
+              </div>
+            )}
+            {circles.length > 0 && (
               <button
                 type="button"
-                className="btn"
-                disabled={!hasMesh}
-                aria-pressed={tool === 'supports'}
-                onClick={() => setTool(tool === 'supports' ? 'select' : 'supports')}
+                className="btn btn-block"
+                title="Replace the rectangles with a staircase of the circles (for the Structured mesh)"
+                onClick={() =>
+                  setConvert({
+                    method: inclusionSetup.state.method === 'slices' ? 'slices' : 'grid',
+                    n: inclusionSetup.state.n ?? 20
+                  })
+                }
               >
-                {tool === 'supports' ? 'Done picking faces' : 'Pick faces in the view (S)'}
+                Convert circles to rectangles…
               </button>
-            </div>
+            )}
           </Section>
 
           <Section
             id="mesh"
-            title="Mesh"
+            title="4 · Mesh"
             open={openSections.mesh}
             onToggle={() => toggleSection('mesh')}
           >
-            <div className="field-row">
-              <div className="field">
-                <label htmlFor="maxElemSize">Max size{len}</label>
-                <NumberField
-                  id="maxElemSize"
-                  emptyValue={0}
-                  value={maxElemSize.state}
-                  onChange={(value) => maxElemSize.set(value ?? 0)}
-                />
+            <div className="field">
+              <span className="field-label" id="mesh-method-label">
+                Method
+              </span>
+              <div className="segmented" role="group" aria-labelledby="mesh-method-label">
+                <button
+                  type="button"
+                  aria-pressed={!fitted}
+                  title="Rectangles only, by the TypeScript generator (the original FVDAM mesh)."
+                  onClick={() => meshMethod.set('structured')}
+                >
+                  Structured
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={fitted}
+                  title="Rectangles and circles, by the Python package: quadrilaterals that follow each circle."
+                  onClick={() => meshMethod.set('fitted')}
+                >
+                  Fitted
+                </button>
               </div>
-              <div className="field">
-                <label htmlFor="minElemSize">Min size{len}</label>
-                <NumberField
-                  id="minElemSize"
-                  emptyValue={0}
-                  value={minElemSize.state}
-                  onChange={(value) => minElemSize.set(value ?? 0)}
-                />
+              <div className="muted mg-hint">
+                {fitted
+                  ? 'Rectangle edges cut the cell into tiles; each circle sits in its own tile, meshed in an "O" that follows it. Every tile gets n subvolumes per side. A circle cannot cross a rectangle edge.'
+                  : 'Each rectangle is divided n times along its sides (the edges of all rectangles cross the whole cell). Circles are not meshed: convert them to rectangles or use Fitted.'}
               </div>
             </div>
             <div className="field">
-              <label htmlFor="divisionsByRegion">Divisions per region</label>
-              <NumberField
-                id="divisionsByRegion"
-                emptyValue={1}
-                step="1"
-                min={1}
-                value={divisionsByRegion.state}
-                onChange={(value) => divisionsByRegion.set(value || 1)}
-              />
+              <label htmlFor="meshN">
+                {fitted ? 'n · subvolumes per tile side' : 'n · divisions per rectangle'}
+              </label>
+              <div className="mg-inline">
+                <NumberField
+                  id="meshN"
+                  step="1"
+                  min={1}
+                  emptyValue={1}
+                  value={fitted ? fittedN.state : divisionsByRegion.state}
+                  onChange={(value) =>
+                    fitted
+                      ? fittedN.set(Math.max(1, value || 1))
+                      : divisionsByRegion.set(value || 1)
+                  }
+                  style={{ width: 80 }}
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  title="Double n (the step of the convergence study)"
+                  onClick={() =>
+                    fitted
+                      ? fittedN.set(fittedN.state * 2)
+                      : divisionsByRegion.set(divisionsByRegion.state * 2)
+                  }
+                >
+                  ×2
+                </button>
+                {estimate !== null && (
+                  <span className="muted mono mg-hint" style={{ marginLeft: 'auto' }}>
+                    ≈ {Math.round(estimate).toLocaleString('en-US')} subvolumes
+                  </span>
+                )}
+              </div>
             </div>
+            {!fitted && (
+              <details className="mg-details">
+                <summary className="muted">Size limits (saved with the model)</summary>
+                <div className="field-row">
+                  <div className="field">
+                    <label htmlFor="maxElemSize">Max size{len}</label>
+                    <NumberField
+                      id="maxElemSize"
+                      emptyValue={0}
+                      value={maxElemSize.state}
+                      onChange={(value) => maxElemSize.set(value ?? 0)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="minElemSize">Min size{len}</label>
+                    <NumberField
+                      id="minElemSize"
+                      emptyValue={0}
+                      value={minElemSize.state}
+                      onChange={(value) => minElemSize.set(value ?? 0)}
+                    />
+                  </div>
+                </div>
+                <div className="muted mg-hint">
+                  Subvolumes larger than the max size are split further; the min size stops the
+                  splitting.
+                </div>
+              </details>
+            )}
             <button
               type="button"
               className={meshStale || !hasMesh ? 'btn btn-primary btn-block' : 'btn btn-block'}
@@ -1351,20 +1259,114 @@ function MeshGeneratorView({
               onClick={() => {
                 if (
                   window.confirm(
-                    'Remove all regions, inclusions and the mesh? Materials, cell size and boundary settings are kept (Ctrl+Z undoes).'
+                    'Remove all rectangles, circles and the mesh? Materials, cell size and boundary settings are kept (Ctrl+Z undoes).'
                   )
                 )
                   clearCell();
               }}
               disabled={
-                regions.state.length === 0 &&
-                inclusionSetup.state.inclusions.length === 0 &&
-                elements.state.length === 0
+                regions.state.length === 0 && circles.length === 0 && elements.state.length === 0
               }
-              title="Remove regions, inclusions and mesh; keep materials, cell size and boundary"
+              title="Remove rectangles, circles and mesh; keep materials, cell size and boundary"
             >
-              Clear regions, inclusions and mesh
+              Clear geometry and mesh
             </button>
+          </Section>
+
+          <Section
+            id="supports"
+            title="5 · Supports"
+            open={openSections.supports}
+            onToggle={() => toggleSection('supports')}
+          >
+            <fieldset className="mg-fieldset">
+              <legend className="sr-only">Support</legend>
+              {SUPPORT_MODES.map((mode) => (
+                <label key={mode.value} className="check mg-radio-block">
+                  <input
+                    type="radio"
+                    id={`${mode.value}Support`}
+                    name="support"
+                    value={mode.value}
+                    checked={supportType.state === mode.value}
+                    onChange={() => {
+                      supportType.set(mode.value);
+                      if (mode.value !== 'central')
+                        stuffToShow.set({ ...stuffToShow.state, supports: true });
+                    }}
+                  />
+                  <span>
+                    <strong>{mode.label}</strong>
+                    <span className="muted mg-hint" style={{ display: 'block' }}>
+                      {mode.hint}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+            {supportType.state === 'border' && (
+              <div className="mg-inline" style={{ paddingLeft: 24 }}>
+                <span className="muted mg-hint">Borders</span>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={borderDirections.state.x2}
+                    onChange={() =>
+                      borderDirections.set({
+                        ...borderDirections.state,
+                        x2: !borderDirections.state.x2
+                      })
+                    }
+                  />
+                  normal to x₂
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={borderDirections.state.x3}
+                    onChange={() =>
+                      borderDirections.set({
+                        ...borderDirections.state,
+                        x3: !borderDirections.state.x3
+                      })
+                    }
+                  />
+                  normal to x₃
+                </label>
+              </div>
+            )}
+            <div className="mg-support-info">
+              <span className="muted">
+                {hasMesh
+                  ? `${groups} face${
+                      groups === 1 ? '' : 's'
+                    } fixed. The mode applies when the mesh is generated; then click faces in the view to add or remove supports.`
+                  : 'The mode applies when the mesh is generated.'}
+              </span>
+              <button
+                type="button"
+                className="btn"
+                disabled={!hasMesh}
+                aria-pressed={tool === 'supports'}
+                onClick={() => {
+                  setTool(tool === 'supports' ? 'select' : 'supports');
+                  stuffToShow.set({ ...stuffToShow.state, supports: true });
+                }}
+              >
+                {tool === 'supports' ? 'Done picking faces' : 'Pick faces in the view (S)'}
+              </button>
+            </div>
+            {hasMesh &&
+              supportType.state !== 'border' &&
+              groups > 1 &&
+              periodicity.state.horizontal &&
+              periodicity.state.vertical && (
+                <div className="notice notice-warn">
+                  {groups} faces are fixed. In a periodic cell one face removes the rigid-body
+                  motion; each extra face restrains the solution, and C* is no longer the periodic
+                  one.
+                </div>
+              )}
           </Section>
         </aside>
 
@@ -1381,7 +1383,7 @@ function MeshGeneratorView({
             elementsFaces={elementsFaces.state}
             correctedFacesIds={correctedFacesIds.state}
             supportedFaces={supportedFaces.state}
-            elementMaterials={elementMaterials}
+            elementMaterials={meshStale ? null : elementMaterials}
             stuffToShow={stuffToShow}
             selectedRegionId={selectedRegionId}
             onSelectRegion={setSelectedRegionId}
@@ -1394,21 +1396,16 @@ function MeshGeneratorView({
             units={units}
             overlay={inclusionOverlay}
             onPickPoint={
-              pickingInclusion
+              pickingCenter && circleDraft
                 ? (x, y) => {
-                    inclusionSetup.set({
-                      ...inclusionSetup.state,
-                      inclusions: inclusionSetup.state.inclusions.map((inc) =>
-                        inc.id === pickingInclusion.id ? { ...inc, cx: x, cy: y } : inc
-                      )
-                    });
-                    setPickingInclusionId(null);
+                    setEditing({ ...circleDraft, draft: { ...circleDraft.draft, cx: x, cy: y } });
+                    setPickingCenter(false);
                   }
                 : null
             }
             pickHint={
-              pickingInclusion
-                ? `Click to place the center of ${pickingInclusion.label}.`
+              pickingCenter && circleDraft
+                ? `Click to place the center of ${circleDraft.draft.label}. Esc cancels.`
                 : undefined
             }
             empty={
@@ -1519,6 +1516,95 @@ function MeshGeneratorView({
         </section>
       </div>
 
+      {editing?.kind === 'material' && (
+        <MaterialDialog
+          draft={editing.draft}
+          setDraft={(draft) => setEditing({ ...editing, draft })}
+          isNew={!editing.id}
+          stress={stress}
+          usage={(() => {
+            const n = regions.state.filter((r) => r.materialId === editing.draft.id).length;
+            const c = circles.filter((inc) => inc.materialId === editing.draft.id).length;
+            return editing.id && (n || c)
+              ? `Used by ${[n && `${n} rectangles`, c && `${c} circles`]
+                  .filter(Boolean)
+                  .join(' and ')}.`
+              : '';
+          })()}
+          onApply={applyEditing}
+          onDelete={deleteEditing}
+          onCancel={() => setEditing(null)}
+        />
+      )}
+      {editing?.kind === 'region' && hasCell && (
+        <RegionDialog
+          draft={editing.draft}
+          setDraft={(draft) => setEditing({ ...editing, draft })}
+          isNew={!editing.id}
+          materials={materials.state}
+          cellW={unitCellWidth.state as number}
+          cellH={unitCellHeight.state as number}
+          len={len}
+          onApply={applyEditing}
+          onDelete={deleteEditing}
+          onDuplicate={() => {
+            const source = editing.draft;
+            setEditing(null);
+            duplicateRegion(source);
+          }}
+          onCancel={() => setEditing(null)}
+        />
+      )}
+      {editing?.kind === 'circle' && hasCell && !pickingCenter && (
+        <CircleDialog
+          draft={editing.draft}
+          setDraft={(draft) => setEditing({ ...editing, draft })}
+          isNew={!editing.id}
+          materials={materials.state}
+          cellW={unitCellWidth.state as number}
+          cellH={unitCellHeight.state as number}
+          len={len}
+          lengthUnit={units.length}
+          onPick={() => {
+            setPickingCenter(true);
+            setTool('select');
+          }}
+          onApply={applyEditing}
+          onDelete={deleteEditing}
+          onDuplicate={() =>
+            setEditing({
+              kind: 'circle',
+              id: null,
+              draft: {
+                ...editing.draft,
+                id: generateUuid(),
+                label: `Circle ${circles.length + 1}`
+              }
+            })
+          }
+          onCancel={() => setEditing(null)}
+        />
+      )}
+      {convert && hasCell && (
+        <ConvertDialog
+          setup={inclusionSetup.state}
+          cellW={unitCellWidth.state as number}
+          cellH={unitCellHeight.state as number}
+          periodicity={periodicity.state}
+          divisionsByRegion={divisionsByRegion.state}
+          method={convert.method}
+          setMethod={(method) => setConvert({ ...convert, method })}
+          n={convert.n}
+          setN={(n) => setConvert({ ...convert, n })}
+          onConvert={() => {
+            generateInclusions(convert.method, convert.n);
+            setConvert(null);
+            setSelectedRegionId(null);
+            meshMethod.set('structured');
+          }}
+          onCancel={() => setConvert(null)}
+        />
+      )}
       {showShortcuts && (
         <div
           className="mg-dialog-backdrop"

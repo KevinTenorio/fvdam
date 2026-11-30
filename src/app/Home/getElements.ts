@@ -175,6 +175,18 @@ function calcPhiTheta(element: IElement) {
   return { phiIn, thetaIn, phiOut, thetaOut };
 }
 
+// índice id → nó, montado uma vez por lista de nós (com find, abrir uma malha de 65 mil
+// subvolumes levava minutos: a busca era linear para cada nó de cada elemento e face)
+const nodeIndexCache = new WeakMap<Node[], Map<number, Node>>();
+function nodeById(nodes: Node[], id: number): Node {
+  let index = nodeIndexCache.get(nodes);
+  if (!index || index.size !== nodes.length) {
+    index = new Map(nodes.map((node) => [node.id, node]));
+    nodeIndexCache.set(nodes, index);
+  }
+  return index.get(id) ?? nodes[0];
+}
+
 function getElements(
   elements: IElement[],
   faces: Face[],
@@ -222,10 +234,10 @@ function getElements(
       elements[j].material =
         materials.find((material) => material.id === Number(info[1])) ?? materials[0];
       elements[j].nodes = [
-        nodes.find((node) => node.id === Number(info[4])) ?? nodes[0],
-        nodes.find((node) => node.id === Number(info[5])) ?? nodes[0],
-        nodes.find((node) => node.id === Number(info[6])) ?? nodes[0],
-        nodes.find((node) => node.id === Number(info[7])) ?? nodes[0]
+        nodeById(nodes, Number(info[4])),
+        nodeById(nodes, Number(info[5])),
+        nodeById(nodes, Number(info[6])),
+        nodeById(nodes, Number(info[7]))
       ];
       elements[j].maxX = Math.max(
         elements[j].nodes[0].x,
@@ -287,10 +299,7 @@ function getElements(
     for (let j = 0; j < facesNumber; j++) {
       faces.push({
         id: j + 1,
-        nodes: [
-          nodes.find((node) => node.id === 2 * j + 1) ?? nodes[0],
-          nodes.find((node) => node.id === 2 * j + 2) ?? nodes[0]
-        ],
+        nodes: [nodeById(nodes, 2 * j + 1), nodeById(nodes, 2 * j + 2)],
         dof: [2 * j + 1, 2 * j + 2],
         constraints: [0, 0, 0],
         strain: [0, 0, 0],

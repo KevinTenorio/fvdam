@@ -102,6 +102,43 @@ def malha_ajustada(especificacao: str) -> dict:
     return saida
 
 
+def malha_regioes(especificacao: str) -> dict:
+    """Malha ajustada de retângulos e círculos para o modelador do app (método "Fitted").
+
+    especificacao (JSON): {"largura", "altura", "n", "idsMateriais": [...],
+    "regioes": [{"x", "y", "largura", "altura", "material": id}, ...],
+    "circulos": [{"cx", "cy", "raio", "material": id}, ...],
+    "materialFundo": id ou null, "periodica": [em x2, em x3]}.
+    Devolve as chaves de malha do .json do modelador (ver `ajustada.para_json`), mais
+    `n_subvolumes` e `fracoes` (fração de área por id de material).
+    """
+    from .ajustada import celula_de_regioes, fracoes, para_json
+    from .malha import Material
+
+    e = json.loads(especificacao)
+    ids = list(e["idsMateriais"])
+    indice = {m: k for k, m in enumerate(ids)}
+    usados = [r["material"] for r in e["regioes"]] + [c["material"] for c in e["circulos"]]
+    if e.get("materialFundo") is not None:
+        usados.append(e["materialFundo"])
+    if any(m not in indice for m in usados):
+        raise ValueError("Choose the material of every rectangle and circle.")
+    materiais = [Material(id=k + 1, E=1.0, nu=0.0) for k in range(len(ids))]  # só a malha importa aqui
+    regioes = [dict(x=r["x"], y=r["y"], largura=r["largura"], altura=r["altura"], material=indice[r["material"]])
+               for r in e["regioes"]]
+    circulos = [dict(cx=c["cx"], cy=c["cy"], raio=c["raio"], material=indice[c["material"]]) for c in e["circulos"]]
+    fundo = e.get("materialFundo")
+    malha = celula_de_regioes(
+        e["largura"], e["altura"], regioes, circulos, materiais, n=int(e["n"]),
+        periodica=tuple(e.get("periodica", (True, True))),
+        material_fundo=None if fundo is None else indice[fundo],
+    )
+    saida = para_json(malha, ids)
+    saida["n_subvolumes"] = int(malha.n_subvolumes)
+    saida["fracoes"] = {ids[k]: float(f) for k, f in enumerate(fracoes(malha))}
+    return saida
+
+
 def convergencia_texto(texto: str) -> dict:
     """Análise de um estudo de convergência de malha (ver `convergencia.analisar`).
 

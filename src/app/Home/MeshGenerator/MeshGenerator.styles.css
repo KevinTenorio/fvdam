@@ -768,7 +768,7 @@
   }
 }
 
-@media (max-width: 1360px) {
+@media (max-width: 1600px) {
   .wb-step-detail {
     display: none;
   }
@@ -823,4 +823,51 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-2);
+}
+
+/* A45: geometria em retângulos e círculos, diálogos de edição, apoios */
+.mg-subhead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+.mg-subhead .mg-count {
+  margin-left: auto;
+}
+.swatch-round {
+  border-radius: 50%;
+}
+.mg-selected {
+  padding: 4px 6px;
+  border-radius: var(--radius);
+  background: var(--selected-bg, rgba(31, 95, 191, 0.08));
+}
+.mg-radio-block {
+  align-items: flex-start;
+  padding: 4px 0;
+}
+.mg-radio-block input {
+  margin-top: 3px;
+}
+.mg-details summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+}
+.mg-details[open] summary {
+  margin-bottom: var(--space-2);
+}
+.mg-dialog[data-wide] {
+  width: min(640px, calc(100vw - 32px));
+}
+.mg-dialog-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.mg-dialog input[type='color'] {
+  width: 56px;
+  flex: none;
 }
