@@ -15,7 +15,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="fvdam", description="Homogeneização FVDAM 2D de uma célula unitária.")
     ap.add_argument("malha", type=Path, help="projeto do gerador (.json) ou arquivo .fvt")
     ap.add_argument("--saida", type=Path, help="grava C* e as propriedades em JSON")
-    ap.add_argument("--faces-repetidas", choices=("ts", "somar"), default="ts")
+    ap.add_argument("--faces-repetidas", choices=("somar", "ts"), default="somar")
     args = ap.parse_args()
 
     res = homogeneizar(ler(args.malha), faces_repetidas=args.faces_repetidas)
@@ -264,7 +264,11 @@ def montar(ladrilhos, largura: float, altura: float, materiais: list[Material], 
     for j, e in enumerate(elems):\r
         for q in range(4):\r
             a, b = (kx[e[q]], ky[e[q]]), (kx[e[(q + 1) % 4]], ky[e[(q + 1) % 4]])\r
-            chave = (a, b) if a < b else (b, a)\r
+            # o ponto médio dobrado desfaz a ambiguidade de uma borda com só 2 subvolumes\r
+            # (as duas metades dobram para as mesmas extremidades, mas não para o mesmo meio)\r
+            pm = 0.5 * (xy[e[q]] + xy[e[(q + 1) % 4]])\r
+            meio = (int(dobra(pm[0], W)), int(dobra(pm[1], H)))\r
+            chave = ((a, b) if a < b else (b, a)) + (meio,)\r
             ef[j, q] = faces.setdefault(chave, len(faces))\r
             usos[chave] = usos.get(chave, 0) + 1\r
     soltas = sum(1 for u in usos.values() if u != 2)\r
@@ -829,11 +833,15 @@ def gerar_fvt(dados: dict) -> str:\r
         numero = next((k for k, m in enumerate(materials) if m["id"] == mat_id), -1) + 1\r
         lines.append(f"{i}\\t{numero}\\t0\\t3\\t{el[0] + 1}\\t{el[1] + 1}\\t{el[2] + 1}\\t{el[3] + 1}")\r
 \r
+    # primeira face com esses dois nós (a mesma escolha do \`find\` do gerador), por dicionário:\r
+    # a busca linear por aresta deixava a tradução quadrática no número de faces\r
+    indice_face: dict = {}\r
+    for k, f in enumerate(faces):\r
+        indice_face.setdefault((f[0], f[1]), k)\r
+        indice_face.setdefault((f[1], f[0]), k)\r
+\r
     def face_de(a: int, b: int) -> int:\r
-        return next(\r
-            (k for k, f in enumerate(faces) if (f[0] == a and f[1] == b) or (f[0] == b and f[1] == a)),\r
-            -1,\r
-        )\r
+        return indice_face.get((a, b), -1)\r
 \r
     lines += ["", "%ELEMENT.C4.FACES", str(len(elements))]\r
     for i, el in enumerate(elements, start=1):\r
@@ -986,6 +994,13 @@ dos subvolumes usa y3 com o sentido trocado (y = -y do arquivo), como o núcleo\
 TypeScript; por isso A4, A6, A7 (Gattu et al., 2008, eqs. 10-12), as normais e as\r
 áreas com sinal saem com o sinal oposto ao do artigo. As frações volumétricas não mudam.\r
 \r
+O espelhamento é desfeito nas entradas e saídas: a C de cada fase entra como R C R e o\r
+C* e as matrizes de concentração saem como R C* R e R A R, com R = diag(1, 1, 1, -1, -1, 1)\r
+(troca o sinal dos termos com um índice 3 a mais, 23 e 13). Assim o C* é o da célula como\r
+está no arquivo, com y3 para cima. Em célula simétrica em relação a x2 nada muda; em\r
+célula sem essa simetria (camadas ou inclusões inclinadas) os acoplamentos C1123, C2223,\r
+C3323 e C1213 saíam com o sinal trocado antes desta correção (verificação da A06).\r
+\r
 Fases ortotrópicas: cada fase entra com sua C 6x6 (ver material.py), desde que\r
 ortotrópica com eixos alinhados aos da célula (Gattu et al., 2008, eq. 26). Para isso,\r
 duas diferenças em relação ao código TypeScript, inócuas ou de rótulo para fases\r
@@ -1016,6 +1031,15 @@ from .malha import Malha\r
 from .material import rigidez_isotropica  # noqa: F401  (reexportada; antes era definida aqui)\r
 \r
 # ------------------------------------------------------------------ constantes (calcConsts)\r
+\r
+# Espelhamento de y3 (ver o docstring): R = diag(1, 1, 1, -1, -1, 1) em Voigt [11, 22, 33, 23, 13, 12].\r
+R_ESPELHO = np.diag([1.0, 1.0, 1.0, -1.0, -1.0, 1.0])\r
+\r
+\r
+def _espelhar(M: np.ndarray) -> np.ndarray:\r
+    """R M R para uma matriz 6x6 ou um lote (..., 6, 6)."""\r
+    r = np.diagonal(R_ESPELHO)\r
+    return M * r[..., :, None] * r[..., None, :]\r
 \r
 \r
 def _blocos(*linhas):\r
@@ -1115,7 +1139,7 @@ def _montar_vetor(LM, fe, n, manter):\r
     return out\r
 \r
 \r
-def homogeneizar(malha: Malha, faces_repetidas: str = "ts", detalhe: int | None = None) -> Resultado:\r
+def homogeneizar(malha: Malha, faces_repetidas: str = "somar", detalhe: int | None = None) -> Resultado:\r
     """Calcula C* da célula unitária.\r
 \r
     detalhe:\r
@@ -1125,11 +1149,13 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts", detalhe: int | None 
         passo da formulação; ver \`_detalhar\`). Não muda nenhuma conta.\r
 \r
     faces_repetidas:\r
-        "ts"    — reproduz o código TypeScript: se um subvolume cita a mesma face duas\r
-                  vezes (célula com um subvolume de largura e periodicidade), só a\r
+        "somar" (padrão) — soma todas as contribuições (montagem usual de elementos).\r
+        "ts"    — reproduz o código TypeScript antigo: se um subvolume cita a mesma face\r
+                  duas vezes (célula com um subvolume de largura e periodicidade), só a\r
                   última contribuição dele àquela face entra na montagem (a atribuição\r
-                  com índices repetidos do mathjs sobrescreve em vez de somar).\r
-        "somar" — soma todas as contribuições (montagem usual de elementos).\r
+                  com índices repetidos do mathjs sobrescreve em vez de somar). Errado:\r
+                  num laminado de uma coluna, C44 sai até 290% acima do exato (A06).\r
+                  Mantido só para reproduzir resultados antigos.\r
     """\r
     if faces_repetidas not in ("ts", "somar"):\r
         raise ValueError("faces_repetidas deve ser 'ts' ou 'somar'")\r
@@ -1142,7 +1168,7 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts", detalhe: int | None 
 \r
     # ---- materiais por subvolume\r
     Cmat = np.array([m.rigidez() for m in malha.materiais])\r
-    C = Cmat[malha.elem_material]  # (ne, 6, 6)\r
+    C = _espelhar(Cmat[malha.elem_material])  # (ne, 6, 6), no referencial espelhado do núcleo\r
 \r
     # ---- geometria (calcDB): y com sinal trocado\r
     xy = malha.nos_xy[malha.elem_nos]  # (ne, 4, 2)\r
@@ -1311,7 +1337,8 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts", detalhe: int | None 
 \r
     # ---- homogenize: média ponderada pela área\r
     area_total = area.sum()\r
-    Cstar = np.einsum("e,eij,ejk->ik", area / area_total, C, Conc)\r
+    Cstar_nucleo = np.einsum("e,eij,ejk->ik", area / area_total, C, Conc)\r
+    Cstar = _espelhar(Cstar_nucleo)  # de volta ao referencial do arquivo (y3 para cima)\r
 \r
     tempo = time.perf_counter() - t0\r
     det = None\r
@@ -1324,7 +1351,7 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts", detalhe: int | None 
             BbIn=BbIn[q], BbOut=BbOut[q], AbIn=AbIn[q], AbOut=AbOut[q], KeIn=KeIn[q], KeOut=KeOut[q],\r
             t0In=t0In[q], t0Out=t0Out[q], F=F[q], uIn=uIn[q], uOut=uOut[q], W=W[q], W1=W1[q],\r
             Conc=Conc, KgIn=KgIn, KgOut=KgOut, livresIn=livresIn, livresOut=livresOut,\r
-            Cstar=Cstar,\r
+            Cstar=Cstar, Cstar_nucleo=Cstar_nucleo,\r
         )\r
     return Resultado(\r
         C=Cstar,\r
@@ -1332,7 +1359,7 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "ts", detalhe: int | None 
         n_subvolumes=ne,\r
         n_faces=nf,\r
         tempo_s=tempo,\r
-        concentracao=Conc,\r
+        concentracao=_espelhar(Conc),\r
         detalhe=det,\r
     )\r
 \r
@@ -1356,11 +1383,14 @@ def _contribuicao_por_fase(C, Conc, peso, mat, nmat) -> np.ndarray:\r
 \r
 def _detalhar(*, q, malha, C, xy, y, a, JInv, area, L, nx, ny, phiIn, thetaIn, phiOut, thetaOut,\r
               CInRed, C55, C44, BbIn, BbOut, AbIn, AbOut, KeIn, KeOut, t0In, t0Out, F, uIn, uOut,\r
-              W, W1, Conc, KgIn, KgOut, livresIn, livresOut, Cstar) -> dict:\r
+              W, W1, Conc, KgIn, KgOut, livresIn, livresOut, Cstar, Cstar_nucleo) -> dict:\r
     """Valores intermediários para o passo a passo da formulação (Gattu et al., 2008).\r
 \r
     Tudo como o núcleo calcula, inclusive o y3 espelhado (\`y = -y_arquivo\`): por isso\r
-    A4, A6, A7 e a área podem sair com o sinal trocado em relação ao artigo. Matrizes\r
+    A4, A6, A7 e a área podem sair com o sinal trocado em relação ao artigo, e C, A e CA\r
+    estão no referencial espelhado (R C R; ver o docstring do módulo). Só \`Cstar\` e\r
+    \`Sstar\` vêm no referencial do arquivo, iguais ao resultado; \`Cstar_nucleo\` é o C*\r
+    antes de desfazer o espelhamento (soma das contribuições CA). Matrizes\r
     de rigidez na notação de Voigt do núcleo [11, 22, 33, 23, 13, 12]. Índices de\r
     subvolume e de face devolvidos em base 1, como no .fvt.\r
     """\r
@@ -1419,6 +1449,7 @@ def _detalhar(*, q, malha, C, xy, y, a, JInv, area, L, nx, ny, phiIn, thetaIn, p
         "esparsidade": _esparsidade(KgIn),\r
         "contrib_fases": _contribuicao_por_fase(C, Conc, area / area_total, mat, len(malha.materiais)),\r
         "Cstar": Cstar,\r
+        "Cstar_nucleo": Cstar_nucleo,\r
         "Sstar": np.linalg.inv(Cstar),\r
     }\r
 `,O=`"""Ponto de entrada para rodar o núcleo fora do disco (ex.: no navegador, via Pyodide).\r
@@ -1441,7 +1472,7 @@ from .malha import gerar_fvt, ler_fvt_texto\r
 from .nucleo import homogeneizar\r
 \r
 \r
-def homogeneizar_texto(texto: str, formato: str = "fvt", faces_repetidas: str = "ts") -> dict:\r
+def homogeneizar_texto(texto: str, formato: str = "fvt", faces_repetidas: str = "somar") -> dict:\r
     """Homogeneíza uma célula dada como texto de \`.fvt\` ou de \`.json\` do gerador.\r
 \r
     Devolve um dict com C* (6×6, Voigt 11, 22, 33, 23, 13, 12), as constantes de\r
@@ -1479,7 +1510,7 @@ def _simples(x):\r
     return x\r
 \r
 \r
-def passo_a_passo_texto(texto: str, subvolume: int = 1, formato: str = "fvt", faces_repetidas: str = "ts") -> dict:\r
+def passo_a_passo_texto(texto: str, subvolume: int = 1, formato: str = "fvt", faces_repetidas: str = "somar") -> dict:\r
     """Valores intermediários da formulação para o passo a passo do app.\r
 \r
     subvolume: número do subvolume em foco, base 1 (como no .fvt). Devolve o dict de\r
