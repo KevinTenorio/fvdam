@@ -1,7 +1,7 @@
 var x=`"""FVDAM 2D homogenization (Python port of the TypeScript core in ../src/app/Home)."""
 
 __version__ = "0.1.0.dev0"
-`,C=`"""Uso: python -m fvdam <malha.json|malha.fvt> [--saida resultado.json] [--faces-repetidas ts|somar]"""
+`,y=`"""Uso: python -m fvdam <malha.json|malha.fvt> [--saida resultado.json] [--faces-repetidas ts|somar]"""
 
 import argparse
 import json
@@ -42,7 +42,7 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-`,y=`"""Malhas ajustadas ao contorno: quadriláteros que acompanham inclusões circulares.\r
+`,b=`"""Malhas ajustadas ao contorno: quadriláteros que acompanham inclusões circulares.\r
 \r
 A FVDAM paramétrica (Gattu et al., 2008) aceita subvolumes quadrilaterais quaisquer. Com\r
 eles, o contorno de uma fibra deixa de ser uma escada, e camadas finas (interfases)\r
@@ -207,9 +207,18 @@ class Ladrilho:\r
         return np.vstack(nos) + c, np.array(el), np.array(mat)\r
 \r
 \r
-def montar(ladrilhos, largura: float, altura: float, materiais: list[Material], origem: str = "") -> Malha:\r
-    """Junta os ladrilhos numa \`Malha\` periódica e confere que ela fecha."""\r
+def montar(ladrilhos, largura: float, altura: float, materiais: list[Material], origem: str = "",\r
+           periodica=(True, True), apoio: str = "primeira") -> Malha:\r
+    """Junta os ladrilhos numa \`Malha\` e confere que ela fecha.\r
+\r
+    periodica: (em x2, em x3). Numa direção periódica, as arestas das bordas opostas que\r
+    coincidem depois de dobrar viram a mesma face; numa direção não periódica, as bordas\r
+    ficam livres (faces usadas por um só subvolume).\r
+    apoio: "primeira" prende a face 0 (como antes); "central" prende a face da borda\r
+    inferior mais perto de x2 = W/2. Com uma face só, o C* não depende de qual (A06, A45).\r
+    """\r
     W, H = float(largura), float(altura)\r
+    per = (bool(periodica[0]), bool(periodica[1]))\r
     nos, el, mat = [], [], []\r
     base = 0\r
     for lad in ladrilhos:\r
@@ -237,7 +246,7 @@ def montar(ladrilhos, largura: float, altura: float, materiais: list[Material], 
     # [0, W) × [0, H): a malha fica desenhada dentro da célula; os nós são unificados\r
     p = xy[elems]\r
     cen = p.mean(axis=1)\r
-    desloc = np.c_[-np.floor(cen[:, 0] / W) * W, -np.floor(cen[:, 1] / H) * H]\r
+    desloc = np.c_[-np.floor(cen[:, 0] / W) * W * per[0], -np.floor(cen[:, 1] / H) * H * per[1]]\r
     p = p + desloc[:, None, :]\r
     escala = max(W, H)\r
     chave_no = {}\r
@@ -252,14 +261,16 @@ def montar(ladrilhos, largura: float, altura: float, materiais: list[Material], 
     xy, elems = np.array(novos), elems2\r
 \r
     # chaves dos nós com as coordenadas dobradas na célula\r
-    def dobra(v, L):\r
-        u = np.mod(v, L) / L\r
-        u = np.where(np.isclose(u, 1.0, rtol=0, atol=1e-9), 0.0, u)\r
+    def dobra(v, L, periodico=True):\r
+        u = (np.mod(v, L) if periodico else np.asarray(v, float)) / L\r
+        if periodico:\r
+            u = np.where(np.isclose(u, 1.0, rtol=0, atol=1e-9), 0.0, u)\r
         return np.round(u * 1e9).astype(np.int64)\r
 \r
-    kx, ky = dobra(xy[:, 0], W), dobra(xy[:, 1], H)\r
+    kx, ky = dobra(xy[:, 0], W, per[0]), dobra(xy[:, 1], H, per[1])\r
     faces: dict = {}\r
     usos: dict = {}\r
+    pontos_medios: list = []\r
     ef = np.empty_like(elems)\r
     for j, e in enumerate(elems):\r
         for q in range(4):\r
@@ -267,11 +278,20 @@ def montar(ladrilhos, largura: float, altura: float, materiais: list[Material], 
             # o ponto médio dobrado desfaz a ambiguidade de uma borda com só 2 subvolumes\r
             # (as duas metades dobram para as mesmas extremidades, mas não para o mesmo meio)\r
             pm = 0.5 * (xy[e[q]] + xy[e[(q + 1) % 4]])\r
-            meio = (int(dobra(pm[0], W)), int(dobra(pm[1], H)))\r
+            meio = (int(dobra(pm[0], W, per[0])), int(dobra(pm[1], H, per[1])))\r
             chave = ((a, b) if a < b else (b, a)) + (meio,)\r
-            ef[j, q] = faces.setdefault(chave, len(faces))\r
+            if chave not in faces:\r
+                faces[chave] = len(faces)\r
+                pontos_medios.append(pm)\r
+            ef[j, q] = faces[chave]\r
             usos[chave] = usos.get(chave, 0) + 1\r
-    soltas = sum(1 for u in usos.values() if u != 2)\r
+\r
+    def na_borda_livre(pm):\r
+        tol = 1e-9 * max(W, H)\r
+        return ((not per[0]) and (abs(pm[0]) < tol or abs(pm[0] - W) < tol)) or (\r
+            (not per[1]) and (abs(pm[1]) < tol or abs(pm[1] - H) < tol))\r
+\r
+    soltas = sum(1 for k, u in usos.items() if u != 2 and not (u == 1 and na_borda_livre(pontos_medios[faces[k]])))\r
     if soltas:\r
         raise ValueError(\r
             f"{soltas} face(s) não ligam exatamente dois subvolumes: os lados vizinhos dos ladrilhos "\r
@@ -279,7 +299,28 @@ def montar(ladrilhos, largura: float, altura: float, materiais: list[Material], 
         )\r
     nf = len(faces)\r
     restricoes = np.zeros((nf, 3), dtype=int)\r
-    restricoes[0, :] = 1\r
+    if apoio == "central":\r
+        tol = 1e-9 * max(W, H)\r
+        # face horizontal na borda inferior (y = 0; com periodicidade em x3, o topo é a mesma\r
+        # borda) mais perto do meio da largura\r
+        melhor = None\r
+        for j in range(len(elems)):\r
+            for q in range(4):\r
+                a, b = xy[elems[j, q]], xy[elems[j, (q + 1) % 4]]\r
+                if abs(a[1] - b[1]) > tol:\r
+                    continue\r
+                if abs(a[1]) < tol or (per[1] and abs(a[1] - H) < tol):\r
+                    xm = 0.5 * (a[0] + b[0])\r
+                    k = (abs(xm - W / 2), xm)\r
+                    if melhor is None or k < melhor[0]:\r
+                        melhor = (k, int(ef[j, q]))\r
+        if melhor is None:\r
+            raise ValueError("No face on the bottom border to fix.")\r
+        restricoes[melhor[1], :] = 1\r
+    elif apoio == "primeira":\r
+        restricoes[0, :] = 1\r
+    else:\r
+        raise ValueError(f"Apoio desconhecido: {apoio!r} (use 'central' ou 'primeira').")\r
     malha = Malha(\r
         nos_id=np.arange(1, len(xy) + 1),\r
         nos_xy=xy,\r
@@ -404,6 +445,168 @@ def celula_de_inclusoes(largura: float, altura: float, inclusoes, material_fora:
     return montar(lads, W, H, materiais, origem="celula_de_inclusoes")\r
 \r
 \r
+def celula_de_regioes(largura: float, altura: float, regioes, circulos, materiais, n: int = 8,\r
+                      periodica=(True, True), material_fundo: int | None = None,\r
+                      area_exata: bool = True) -> Malha:\r
+    """Malha ajustada de uma célula com retângulos e círculos, como no modelador do app.\r
+\r
+    regioes: [{"x", "y", "largura", "altura", "material"}, ...]; onde se sobrepõem, vale a que\r
+        vem depois. O que nenhuma região cobre recebe \`material_fundo\` (sem ele, é erro).\r
+    circulos: [{"cx", "cy", "raio", "material"}, ...]; círculos com o mesmo centro formam\r
+        anéis (vale o que vem depois onde se sobrepõem, como em \`celula_de_inclusoes\`).\r
+\r
+    As bordas dos retângulos cortam a célula inteira numa grade de ladrilhos. Cada círculo fica\r
+    no ladrilho que contém o seu centro (malha em "O"); se dois círculos caem no mesmo\r
+    ladrilho, ele é dividido no meio entre os centros. Todo ladrilho tem n subvolumes em cada\r
+    lado (com só retângulos, é a malha de regiões do app com n divisões por região). Um\r
+    círculo cortado por uma borda de região (ou pela divisão entre dois círculos) é erro.\r
+\r
+    Sem retângulos internos (a célula é de um material só, fora os círculos), os arranjos de\r
+    \`celula_de_inclusoes\` (círculos atravessando a borda periódica, hexagonal) continuam\r
+    aceitos e dão a mesma malha de antes, mas o apoio é sempre o da face central.\r
+    """\r
+    W, H = float(largura), float(altura)\r
+    tol = 1e-9 * max(W, H)\r
+    n = int(n)\r
+    if n < 1:\r
+        raise ValueError("n deve ser pelo menos 1.")\r
+    regs = [dict(x=float(r["x"]), y=float(r["y"]), w=float(r["largura"]), h=float(r["altura"]),\r
+                 m=int(r["material"])) for r in regioes]\r
+    for r in regs:\r
+        if not (r["w"] > 0 and r["h"] > 0):\r
+            raise ValueError("Every rectangle needs a width and height greater than zero.")\r
+\r
+    def material_em(x, y):\r
+        m = material_fundo\r
+        for r in regs:\r
+            if r["x"] - tol <= x <= r["x"] + r["w"] + tol and r["y"] - tol <= y <= r["y"] + r["h"] + tol:\r
+                m = r["m"]\r
+        if m is None:\r
+            raise ValueError(f"The point ({x:.6g}, {y:.6g}) is not in any rectangle: cover the whole cell or choose a matrix material.")\r
+        return m\r
+\r
+    def cortes(vals, L):\r
+        v = sorted({0.0, L} | {min(max(c, 0.0), L) for c in vals})\r
+        out = [v[0]]\r
+        for c in v[1:]:\r
+            if c - out[-1] > tol:\r
+                out.append(c)\r
+        out[-1] = L\r
+        return out\r
+\r
+    xs = cortes([c for r in regs for c in (r["x"], r["x"] + r["w"])], W)\r
+    ys = cortes([c for r in regs for c in (r["y"], r["y"] + r["h"])], H)\r
+\r
+    # grupos de círculos concêntricos\r
+    grupos: list = []\r
+    for ordem, c in enumerate(circulos):\r
+        cx, cy, r = float(c["cx"]), float(c["cy"]), float(c["raio"])\r
+        if not r > 0:\r
+            raise ValueError("Every circle needs a radius greater than zero.")\r
+        for g in grupos:\r
+            if abs(cx - g[0]) < tol and abs(cy - g[1]) < tol:\r
+                g[2].append((r, int(c["material"]), ordem))\r
+                break\r
+        else:\r
+            grupos.append((cx, cy, [(r, int(c["material"]), ordem)]))\r
+\r
+    def aneis_do(grupo):\r
+        raios = sorted({r for r, _, _ in grupo[2]})\r
+        aneis = []\r
+        for r in raios:\r
+            mat = max((o, m) for rr, m, o in grupo[2] if rr >= r - tol)[1]\r
+            if aneis and aneis[-1][1] == mat:\r
+                aneis[-1] = (r, mat)\r
+            else:\r
+                aneis.append((r, mat))\r
+        return aneis\r
+\r
+    fundo_unico = len(xs) == 2 and len(ys) == 2\r
+    atravessa = any(max(r for r, _, _ in g[2]) >= min(g[0], W - g[0], g[1], H - g[1]) for g in grupos)\r
+    if grupos and fundo_unico and atravessa and all(per for per in periodica):\r
+        # célula de um material com círculos: os arranjos (e as malhas) de celula_de_inclusoes\r
+        fora = material_em(W / 2, H / 2)\r
+        inc = [dict(cx=float(c["cx"]), cy=float(c["cy"]), raio=float(c["raio"]), material=int(c["material"]))\r
+               for c in circulos]\r
+        malha = celula_de_inclusoes(W, H, inc, fora, materiais, n=n, area_exata=area_exata)\r
+        return _reapoiar(malha, W, H)\r
+\r
+    def idx(vals, v):\r
+        for i in range(len(vals) - 1):\r
+            if vals[i] - tol <= v <= vals[i + 1] + tol:\r
+                return i\r
+        raise ValueError(f"A circle center ({v:.6g}) is outside the cell; with rectangles, every circle must be inside the cell.")\r
+\r
+    # divide os ladrilhos com mais de um círculo no meio entre os centros\r
+    for _ in range(4 * len(grupos) + 1):\r
+        por_lad: dict = {}\r
+        for g in grupos:\r
+            por_lad.setdefault((idx(xs, g[0]), idx(ys, g[1])), []).append(g)\r
+        cheio = next((v for v in por_lad.values() if len(v) > 1), None)\r
+        if cheio is None:\r
+            break\r
+        a, b = cheio[0], cheio[1]\r
+        if abs(a[0] - b[0]) >= abs(a[1] - b[1]):\r
+            xs = sorted(xs + [(a[0] + b[0]) / 2])\r
+        else:\r
+            ys = sorted(ys + [(a[1] + b[1]) / 2])\r
+\r
+    circ_do: dict = {}\r
+    for g in grupos:\r
+        i, j = idx(xs, g[0]), idx(ys, g[1])\r
+        aneis = aneis_do(g)\r
+        R = aneis[-1][0]\r
+        folga = min(g[0] - xs[i], xs[i + 1] - g[0], g[1] - ys[j], ys[j + 1] - g[1])\r
+        if folga <= tol:\r
+            raise ValueError(\r
+                f"The circle at ({g[0]:.6g}, {g[1]:.6g}) has its center on a rectangle edge: "\r
+                "a circle must lie entirely inside one rectangle."\r
+            )\r
+        if R >= folga:\r
+            raise ValueError(\r
+                f"The circle of radius {R:.6g} at ({g[0]:.6g}, {g[1]:.6g}) crosses a rectangle edge or is "\r
+                f"too close to another circle (radius must be below {folga:.6g})."\r
+            )\r
+        circ_do[(i, j)] = (g, aneis)\r
+\r
+    lads = []\r
+    for j in range(len(ys) - 1):\r
+        for i in range(len(xs) - 1):\r
+            x0, x1, y0, y1 = xs[i], xs[i + 1], ys[j], ys[j + 1]\r
+            if (i, j) in circ_do:\r
+                g, aneis = circ_do[(i, j)]\r
+                # material em volta: o da região no ponto do ladrilho mais longe do círculo\r
+                fora = material_em(x0 + tol * 10 if g[0] - x0 > x1 - g[0] else x1 - tol * 10,\r
+                                   y0 + tol * 10 if g[1] - y0 > y1 - g[1] else y1 - tol * 10)\r
+                lads.append(Ladrilho(x0, y0, x1 - x0, y1 - y0, aneis, fora, n, None, area_exata, centro=(g[0], g[1])))\r
+            else:\r
+                lads.append(Ladrilho(x0, y0, x1 - x0, y1 - y0, [], material_em((x0 + x1) / 2, (y0 + y1) / 2), n))\r
+    return montar(lads, W, H, materiais, origem="celula_de_regioes", periodica=periodica, apoio="central")\r
+\r
+\r
+def _reapoiar(malha: Malha, W, H) -> Malha:\r
+    """A malha de \`celula_de_inclusoes\` com o apoio na face central da borda inferior."""\r
+    nova = malha\r
+    nf = malha.n_faces\r
+    p = malha.nos_xy[malha.elem_nos]\r
+    tol = 1e-9 * max(W, H)\r
+    melhor = None\r
+    for j in range(malha.n_subvolumes):\r
+        for q in range(4):\r
+            a, b = p[j, q], p[j, (q + 1) % 4]\r
+            if abs(a[1]) < tol and abs(b[1]) < tol:\r
+                xm = 0.5 * (a[0] + b[0])\r
+                k = (abs(xm - W / 2), xm)\r
+                if melhor is None or k < melhor[0]:\r
+                    melhor = (k, int(malha.elem_faces[j, q]))\r
+    if melhor is None:\r
+        return nova\r
+    r = np.zeros((nf, 3), dtype=int)\r
+    r[melhor[1], :] = 1\r
+    nova.restricoes = r\r
+    return nova\r
+\r
+\r
 def para_json(malha: Malha, ids_materiais: list[str]) -> dict:\r
     """Chaves de malha do .json do modelador do app, com o material de cada subvolume.\r
 \r
@@ -494,7 +697,7 @@ def para_fvt(malha: Malha) -> str:\r
         L += [f"{k}\\t{f}\\t{g}\\t0" for k, (f, g) in enumerate(fora, start=1)]\r
     L += ["", "%END"]\r
     return "\\n".join(L)\r
-`,b=`"""Estudo de convergência de malha: análise de uma sequência de malhas refinadas.
+`,C=`"""Estudo de convergência de malha: análise de uma sequência de malhas refinadas.
 
 Recebe as constantes de engenharia de malhas cada vez mais finas (cada uma com o
 parâmetro de refinamento multiplicado por \`razao\`, em geral 2: n, 2n, 4n...) e devolve,
@@ -1018,7 +1221,7 @@ def ler(caminho: str | Path) -> Malha:\r
     if p.suffix.lower() == ".fvt":\r
         return ler_fvt(p)\r
     raise ValueError(f"Extensão não suportada: {p.suffix}")\r
-`,I=`"""Leis constitutivas das fases: matriz de rigidez C 6x6 em notação de Voigt.\r
+`,O=`"""Leis constitutivas das fases: matriz de rigidez C 6x6 em notação de Voigt.\r
 \r
 Ordem de Voigt (a mesma do resto do pacote): [11, 22, 33, 23, 13, 12], com\r
 deformações de cisalhamento de engenharia (γ = 2ε). x1 é a direção contínua e a\r
@@ -1113,7 +1316,7 @@ def verificar_ortotropia_alinhada(C, rotulo: str = "", rtol: float = 1e-10) -> n
     if np.linalg.eigvalsh(C).min() <= 0:\r
         raise ValueError(f"Matriz de rigidez{nome} não é positiva definida.")\r
     return C\r
-`,O=`"""Núcleo FVDAM 2D (teoria de volumes finitos paramétrica, subvolumes quadrilaterais).\r
+`,I=`"""Núcleo FVDAM 2D (teoria de volumes finitos paramétrica, subvolumes quadrilaterais).\r
 \r
 Tradução do núcleo TypeScript (src/app/Home: calcConsts, getElements/calcDB,\r
 calcPhiTheta, calcStiffness, calcConc, homogenize), com a mesma formulação e a mesma\r
@@ -1693,6 +1896,43 @@ def malha_ajustada(especificacao: str) -> dict:
     return saida
 
 
+def malha_regioes(especificacao: str) -> dict:
+    """Malha ajustada de retângulos e círculos para o modelador do app (método "Fitted").
+
+    especificacao (JSON): {"largura", "altura", "n", "idsMateriais": [...],
+    "regioes": [{"x", "y", "largura", "altura", "material": id}, ...],
+    "circulos": [{"cx", "cy", "raio", "material": id}, ...],
+    "materialFundo": id ou null, "periodica": [em x2, em x3]}.
+    Devolve as chaves de malha do .json do modelador (ver \`ajustada.para_json\`), mais
+    \`n_subvolumes\` e \`fracoes\` (fração de área por id de material).
+    """
+    from .ajustada import celula_de_regioes, fracoes, para_json
+    from .malha import Material
+
+    e = json.loads(especificacao)
+    ids = list(e["idsMateriais"])
+    indice = {m: k for k, m in enumerate(ids)}
+    usados = [r["material"] for r in e["regioes"]] + [c["material"] for c in e["circulos"]]
+    if e.get("materialFundo") is not None:
+        usados.append(e["materialFundo"])
+    if any(m not in indice for m in usados):
+        raise ValueError("Choose the material of every rectangle and circle.")
+    materiais = [Material(id=k + 1, E=1.0, nu=0.0) for k in range(len(ids))]  # só a malha importa aqui
+    regioes = [dict(x=r["x"], y=r["y"], largura=r["largura"], altura=r["altura"], material=indice[r["material"]])
+               for r in e["regioes"]]
+    circulos = [dict(cx=c["cx"], cy=c["cy"], raio=c["raio"], material=indice[c["material"]]) for c in e["circulos"]]
+    fundo = e.get("materialFundo")
+    malha = celula_de_regioes(
+        e["largura"], e["altura"], regioes, circulos, materiais, n=int(e["n"]),
+        periodica=tuple(e.get("periodica", (True, True))),
+        material_fundo=None if fundo is None else indice[fundo],
+    )
+    saida = para_json(malha, ids)
+    saida["n_subvolumes"] = int(malha.n_subvolumes)
+    saida["fracoes"] = {ids[k]: float(f) for k, f in enumerate(fracoes(malha))}
+    return saida
+
+
 def convergencia_texto(texto: str) -> dict:
     """Análise de um estudo de convergência de malha (ver \`convergencia.analisar\`).
 
@@ -1713,5 +1953,5 @@ def versoes() -> dict:
         "scipy": scipy.__version__,
         "plataforma": sys.platform,
     }
-`;const c="314.0.8",d=`https://cdn.jsdelivr.net/pyodide/v${c}/full/`,i="/home/pyodide",T=Object.assign({"/python/src/fvdam/__init__.py":x,"/python/src/fvdam/__main__.py":C,"/python/src/fvdam/ajustada.py":y,"/python/src/fvdam/convergencia.py":b,"/python/src/fvdam/malha.py":E,"/python/src/fvdam/material.py":I,"/python/src/fvdam/nucleo.py":O,"/python/src/fvdam/web.py":A}),e=self;let l=null,h=!1,m=0,f=!1;async function k(){const{loadPyodide:o}=await import(`${d}pyodide.mjs`),n=await o({indexURL:d});await n.loadPackage(["numpy","scipy"]),n.FS.mkdirTree(`${i}/fvdam`);for(const[r,a]of Object.entries(T))n.FS.writeFile(`${i}/fvdam/${r.split("/").pop()}`,a);return n.runPython(`import sys
-if "${i}" not in sys.path: sys.path.insert(0, "${i}")`),{web:n.pyimport("fvdam.web")}}function _(){if(l===null){const o=performance.now();l=k().then(n=>(h=!0,m=performance.now()-o,n)).catch(n=>{throw l=null,new Error(`Could not load Python (Pyodide ${c}) from ${d}. Check the internet connection or use the TypeScript core. Details: ${n}`)})}return l}const v=o=>o instanceof Error?o.message:String(o);e.onmessage=async o=>{const n=o.data,{id:r}=n;if(n.tipo==="preparar"){try{await _(),e.postMessage({id:r,tipo:"pronto",tempo_carga_ms:m})}catch(a){e.postMessage({id:r,tipo:"erro",erro:v(a)})}return}try{h||e.postMessage({id:r,tipo:"etapa",etapa:"carregando"});const{web:a}=await _();e.postMessage({id:r,tipo:"etapa",etapa:"executando"});const u=performance.now();if(n.tipo==="malha"){const s=a.malha_ajustada(n.especificacao),t=s.toJs({dict_converter:Object.fromEntries});s.destroy(),e.postMessage({id:r,tipo:"resultado",resultado:{...t,tempo_ms:performance.now()-u}});return}if(n.tipo==="convergencia"){const s=a.convergencia_texto(n.texto),t=s.toJs({dict_converter:Object.fromEntries});s.destroy(),e.postMessage({id:r,tipo:"resultado",resultado:t});return}if(n.tipo==="passos"){const s=a.passo_a_passo_texto(n.texto,n.subvolume),t=s.toJs({dict_converter:Object.fromEntries});s.destroy(),e.postMessage({id:r,tipo:"resultado",resultado:t});return}const p=a.homogeneizar_texto(n.texto,n.formato),g=p.toJs({dict_converter:Object.fromEntries});p.destroy(),e.postMessage({id:r,tipo:"resultado",resultado:{...g,tempo_total_ms:performance.now()-u,tempo_carga_ms:f?0:m,pyodide:c}}),f=!0}catch(a){e.postMessage({id:r,tipo:"erro",erro:v(a)})}};
+`;const c="314.0.8",d=`https://cdn.jsdelivr.net/pyodide/v${c}/full/`,t="/home/pyodide",k=Object.assign({"/python/src/fvdam/__init__.py":x,"/python/src/fvdam/__main__.py":y,"/python/src/fvdam/ajustada.py":b,"/python/src/fvdam/convergencia.py":C,"/python/src/fvdam/malha.py":E,"/python/src/fvdam/material.py":O,"/python/src/fvdam/nucleo.py":I,"/python/src/fvdam/web.py":A}),e=self;let l=null,h=!1,m=0,f=!1;async function T(){const{loadPyodide:o}=await import(`${d}pyodide.mjs`),r=await o({indexURL:d});await r.loadPackage(["numpy","scipy"]),r.FS.mkdirTree(`${t}/fvdam`);for(const[n,a]of Object.entries(k))r.FS.writeFile(`${t}/fvdam/${n.split("/").pop()}`,a);return r.runPython(`import sys
+if "${t}" not in sys.path: sys.path.insert(0, "${t}")`),{web:r.pyimport("fvdam.web")}}function _(){if(l===null){const o=performance.now();l=T().then(r=>(h=!0,m=performance.now()-o,r)).catch(r=>{throw l=null,new Error(`Could not load Python (Pyodide ${c}) from ${d}. Check the internet connection or use the TypeScript core. Details: ${r}`)})}return l}const v=o=>o instanceof Error?o.message:String(o);e.onmessage=async o=>{const r=o.data,{id:n}=r;if(r.tipo==="preparar"){try{await _(),e.postMessage({id:n,tipo:"pronto",tempo_carga_ms:m})}catch(a){e.postMessage({id:n,tipo:"erro",erro:v(a)})}return}try{h||e.postMessage({id:n,tipo:"etapa",etapa:"carregando"});const{web:a}=await _();e.postMessage({id:n,tipo:"etapa",etapa:"executando"});const u=performance.now();if(r.tipo==="malha"||r.tipo==="malhaRegioes"){const i=r.tipo==="malha"?a.malha_ajustada(r.especificacao):a.malha_regioes(r.especificacao),s=i.toJs({dict_converter:Object.fromEntries});i.destroy(),e.postMessage({id:n,tipo:"resultado",resultado:{...s,tempo_ms:performance.now()-u}});return}if(r.tipo==="convergencia"){const i=a.convergencia_texto(r.texto),s=i.toJs({dict_converter:Object.fromEntries});i.destroy(),e.postMessage({id:n,tipo:"resultado",resultado:s});return}if(r.tipo==="passos"){const i=a.passo_a_passo_texto(r.texto,r.subvolume),s=i.toJs({dict_converter:Object.fromEntries});i.destroy(),e.postMessage({id:n,tipo:"resultado",resultado:s});return}const p=a.homogeneizar_texto(r.texto,r.formato),g=p.toJs({dict_converter:Object.fromEntries});p.destroy(),e.postMessage({id:n,tipo:"resultado",resultado:{...g,tempo_total_ms:performance.now()-u,tempo_carga_ms:f?0:m,pyodide:c}}),f=!0}catch(a){e.postMessage({id:n,tipo:"erro",erro:v(a)})}};
