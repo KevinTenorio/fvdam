@@ -406,3 +406,384 @@
   color: var(--danger);
   font-weight: 600;
 }
+
+/* ---------- botão Run com menu (Run once, Convergence study…) ---------- */
+.fv-split {
+  position: relative;
+  display: flex;
+}
+
+.fv-split-main {
+  flex: 1;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.fv-split-toggle {
+  width: 44px;
+  padding: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 1px solid var(--accent-hover);
+}
+
+.fv-split-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 6px 18px rgba(20, 24, 31, 0.14);
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0;
+}
+
+.fv-split-menu button {
+  border: 0;
+  background: none;
+  text-align: left;
+  padding: 10px var(--space-3);
+  font: inherit;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.fv-split-menu button:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.fv-split-menu button:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.fv-split-note {
+  padding: 0 var(--space-3) var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+/* ---------- diálogo do estudo de convergência ---------- */
+.fv-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(20, 24, 31, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+}
+
+.fv-modal {
+  width: min(880px, 100%);
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  background: var(--surface);
+  border-radius: 8px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.3);
+  display: flex;
+  flex-direction: column;
+  outline: none;
+}
+
+.fv-modal-head,
+.fv-modal-foot {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+
+.fv-modal-head {
+  border-bottom: 1px solid var(--border);
+}
+
+.fv-modal-head h3 {
+  margin: 0;
+  font-size: var(--text-xl);
+}
+
+.fv-modal-foot {
+  border-top: 1px solid var(--border);
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.fv-modal-body {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.fv-modal-form {
+  flex: 1 1 320px;
+  padding: var(--space-4);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.fv-modal-form p {
+  margin: 0;
+}
+
+.fv-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.fv-modal-progress {
+  flex: 1 1 360px;
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.fv-modal-progress p {
+  margin: 0;
+}
+
+.fv-progress-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: var(--text-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fv-progress-list li {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr 1fr 1fr;
+  gap: var(--space-2);
+  padding: 4px var(--space-2);
+  border-radius: var(--radius);
+}
+
+.fv-progress-list li[data-ok='true'] {
+  background: #e3f1e6;
+  color: #24502c;
+}
+
+.fv-progress-list li[data-running='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.btn-danger-outline {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+/* ---------- abas Convergence e Runs ---------- */
+.fv-conv,
+.fv-runs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.fv-conv-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.fv-conv-meta {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.fv-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+}
+
+.fv-inline-field select {
+  height: 28px;
+}
+
+.fv-conv-verdict,
+.fv-conv-verdict-sm {
+  background: #e3f1e6;
+  color: var(--ok);
+  border-radius: var(--radius);
+  padding: var(--space-2) var(--space-3);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  align-items: baseline;
+  margin: 0;
+}
+
+.fv-conv-verdict span {
+  color: #24502c;
+  font-size: var(--text-sm);
+}
+
+.notice-info {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.fv-conv-table td,
+.fv-conv-table th[scope='col'] {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.fv-conv-table th[scope='col']:first-child {
+  text-align: left;
+}
+
+.fv-conv-table tr[data-converged='true'] {
+  background: #e3f1e6;
+}
+
+.fv-conv-check {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.fv-conv-richardson {
+  color: var(--warn-ink);
+}
+
+.link-button {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.fv-conv-charts-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.fv-conv-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.fv-key {
+  display: inline-block;
+  width: 18px;
+  height: 0;
+  margin-left: 8px;
+  border-top: 2px solid var(--accent);
+}
+
+.fv-key-dash {
+  border-top: 2px dashed #a35a00;
+}
+
+.fv-key-ok {
+  width: 0;
+  height: 12px;
+  border-top: 0;
+  border-left: 2px dashed var(--ok);
+}
+
+.fv-conv-charts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.fv-cchart {
+  margin: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-2) var(--space-3);
+}
+
+.fv-cchart figcaption {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.fv-cchart-label {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.fv-conv-sym {
+  width: 260px;
+  box-sizing: border-box;
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-ink);
+  border-radius: var(--radius-lg);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--text-sm);
+}
+
+.fv-conv-sym-note {
+  font-size: var(--text-xs);
+}
+
+.fv-runs-table td,
+.fv-runs-table th {
+  white-space: nowrap;
+}
+
+.fv-runs-table tr[data-selected='true'] {
+  background: var(--accent-soft);
+}
+
+.fv-runs-current {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: var(--text-xs);
+}
+
+.fv-compare {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  align-items: flex-start;
+}
+
+.fv-compare > .fv-table-wrap {
+  flex: 1 1 380px;
+}
+
+.fv-differs {
+  flex: 1 1 320px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.fv-differs tr[data-differs='true'] td {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}

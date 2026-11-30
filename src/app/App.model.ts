@@ -1,5 +1,6 @@
 import { UnitSystem } from '/src/commons/units';
 import { ConsoleMessage } from './App.context';
+import { ConvergenceStudy, FvdamRun } from './Home/runs/runs.model';
 export interface AppViewProps {
   theme: Theme | undefined;
   token: string | undefined;
@@ -32,6 +33,10 @@ export interface AppContext {
   messages: ConsoleMessage[];
   log: (level: ConsoleMessage['level'], text: string) => void;
   clearMessages: () => void;
+  runs: FvdamRun[];
+  setRuns: React.Dispatch<React.SetStateAction<FvdamRun[]>>;
+  studies: ConvergenceStudy[];
+  setStudies: React.Dispatch<React.SetStateAction<ConvergenceStudy[]>>;
 }
 
 export interface PortalVars {

@@ -102,6 +102,18 @@ def malha_ajustada(especificacao: str) -> dict:
     return saida
 
 
+def convergencia_texto(texto: str) -> dict:
+    """Análise de um estudo de convergência de malha (ver `convergencia.analisar`).
+
+    texto (JSON): {"malhas": [{"nivel", "n_subvolumes", "propriedades"}, ...],
+    "criterio": 1e-3, "razao": 2}.
+    """
+    from .convergencia import analisar
+
+    e = json.loads(texto)
+    return analisar(e["malhas"], criterio=float(e.get("criterio", 1e-3)), razao=float(e.get("razao", 2.0)))
+
+
 def versoes() -> dict:
     return {
         "fvdam": __version__,

@@ -13,6 +13,10 @@ import { orthotropicFromResults } from '/src/app/Home/MeshGenerator/orthotropic'
 import { checkVoigtReuss } from './verification';
 import VerificationPanel from './VerificationPanel';
 import { buildCsv, buildLatex, downloadText, ExportConstant } from './exportResults';
+import ConvergenceDialog from './ConvergenceDialog';
+import ConvergenceTab from './ConvergenceTab';
+import RunsTab from './RunsTab';
+import { FvdamRun } from '/src/app/Home/runs/runs.model';
 // carregado só quando a aba abre (traz o KaTeX, ~270 kB)
 const StepByStep = lazy(() => import('./StepByStep'));
 
@@ -63,16 +67,27 @@ function RunControls({
   onExecute,
   pythonStatus,
   label,
-  hasOrthotropic
+  hasOrthotropic,
+  onStudy,
+  studyBlocked
 }: {
   onExecute: (core: FvdamCore) => void;
   pythonStatus: PythonRuntimeStatus;
   label: string;
   // a célula tem fase ortotrópica: só o núcleo Python resolve
   hasOrthotropic: boolean;
+  onStudy: () => void;
+  // por que o estudo de convergência não está disponível (null: disponível)
+  studyBlocked: string | null;
 }) {
   const { setLoading }: AppContext = useAppContext();
   const [core, setCore] = useState<FvdamCore>('python');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const runOnce = () => {
+    setMenuOpen(false);
+    setLoading('Executing FVDAM algorithm. This may take a while...');
+    onExecute(core);
+  };
   useEffect(() => {
     if (hasOrthotropic) setCore('python');
   }, [hasOrthotropic]);
@@ -117,16 +132,43 @@ function RunControls({
           <span className="fv-status">The cell has orthotropic phases: Python core only.</span>
         )}
       </div>
-      <button
-        type="button"
-        className="btn btn-primary btn-lg btn-block"
-        onClick={() => {
-          setLoading('Executing FVDAM algorithm. This may take a while...');
-          onExecute(core);
-        }}
-      >
-        {label}
-      </button>
+      <div className="fv-split">
+        <button type="button" className="btn btn-primary btn-lg fv-split-main" onClick={runOnce}>
+          {label}
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary btn-lg fv-split-toggle"
+          aria-label="More run options"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          ▾
+        </button>
+        {menuOpen && (
+          <div className="fv-split-menu" role="menu">
+            <button type="button" role="menuitem" onClick={runOnce}>
+              Run once
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!!studyBlocked}
+              title={
+                studyBlocked ?? 'Refine the mesh step by step until the constants stop changing'
+              }
+              onClick={() => {
+                setMenuOpen(false);
+                onStudy();
+              }}
+            >
+              Convergence study…
+            </button>
+            {studyBlocked && <span className="fv-split-note">{studyBlocked}</span>}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -144,7 +186,8 @@ function ContentView({
   pythonStatus,
   inputStale,
   onUseAsMaterial,
-  onShowModel
+  onShowModel,
+  convergence
 }: IContentViewProps) {
   const { units }: AppContext = useAppContext();
   const len = unitSuffix(units.length);
@@ -171,7 +214,18 @@ function ContentView({
 
   const res = results.state;
   // resultados resumidos ou passo a passo da formulação
-  const [view, setView] = useState<'summary' | 'steps'>('summary');
+  const [view, setView] = useState<'summary' | 'steps' | 'convergence' | 'runs'>('summary');
+  const { runs, studies }: AppContext = useAppContext();
+  const hasTabs = !!res || runs.length > 0 || studies.length > 0;
+  // diálogo do estudo de convergência; mostra o estudo iniciado nele (id acima deste)
+  const [dialog, setDialog] = useState<{ after: number } | null>(null);
+  const dialogStudy = dialog
+    ? studies.filter((st) => st.id > dialog.after).slice(-1)[0]
+    : undefined;
+  async function openRun(run: FvdamRun) {
+    await convergence.openRun(run);
+    setView('summary');
+  }
   const C = res ? toMatrix(res.Ch) : null;
   const maxAbs = C ? Math.max(...C.flat().map(Math.abs)) : 0;
   const isZero = (value: number) => Math.abs(value) <= 1e-9 * maxAbs;
@@ -377,6 +431,16 @@ function ContentView({
             pythonStatus={pythonStatus}
             label={res ? 'Run again' : 'Run FVDAM'}
             hasOrthotropic={hasOrthotropic}
+            onStudy={() => setDialog({ after: studies.reduce((m, st) => Math.max(m, st.id), 0) })}
+            studyBlocked={
+              convergence.progress
+                ? 'A study is running.'
+                : convergence.refiner
+                ? null
+                : inputStale
+                ? 'The model changed after it was sent: send it again first.'
+                : 'Needs a mesh from the modeler (an opened .fvt cannot be refined).'
+            }
           />
         </section>
 
@@ -416,22 +480,10 @@ function ContentView({
             <button
               type="button"
               className="btn btn-block"
-              onClick={() => {
-                // fvtText fica fora do download (é a entrada, pode ser grande)
-                const data = {
-                  results: { ...res, fvtText: undefined, Ch: res.Ch }
-                };
-                const dataStr =
-                  'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(data));
-                const downloadAnchorNode = document.createElement('a');
-                downloadAnchorNode.setAttribute('href', dataStr);
-                downloadAnchorNode.setAttribute('download', 'fvdam.json');
-                document.body.appendChild(downloadAnchorNode);
-                downloadAnchorNode.click();
-                downloadAnchorNode.remove();
-              }}
+              title="The model, every run and the run shown here, in one .json. Open it to come back straight to these results."
+              onClick={convergence.downloadSession}
             >
-              Download results (.json)
+              Download model and results (.json)
             </button>
             <button
               type="button"
@@ -463,7 +515,7 @@ function ContentView({
           </div>
         )}
 
-        {!res || !C ? (
+        {!hasTabs ? (
           <div className="fv-empty">
             <p>
               Choose the solver core and run FVDAM to compute the effective stiffness C* of this
@@ -478,6 +530,7 @@ function ContentView({
                 role="tab"
                 aria-selected={view === 'summary'}
                 aria-pressed={view === 'summary'}
+                disabled={!res}
                 onClick={() => setView('summary')}
               >
                 Results
@@ -487,9 +540,9 @@ function ContentView({
                 role="tab"
                 aria-selected={view === 'steps'}
                 aria-pressed={view === 'steps'}
-                disabled={res.core !== 'python'}
+                disabled={res?.core !== 'python'}
                 title={
-                  res.core === 'python'
+                  res?.core === 'python'
                     ? 'Walk through the formulation with the intermediate values of each step'
                     : 'Available for runs with the Python core'
                 }
@@ -497,9 +550,47 @@ function ContentView({
               >
                 Step by step
               </button>
+              {studies.length > 0 && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={view === 'convergence'}
+                  aria-pressed={view === 'convergence'}
+                  onClick={() => setView('convergence')}
+                >
+                  Convergence
+                </button>
+              )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={view === 'runs'}
+                aria-pressed={view === 'runs'}
+                onClick={() => setView('runs')}
+              >
+                Runs ({runs.length})
+              </button>
             </div>
 
-            {view === 'steps' && res.core === 'python' ? (
+            {view === 'convergence' && studies.length > 0 ? (
+              <ConvergenceTab
+                studies={studies}
+                runs={runs}
+                running={convergence.progress !== null}
+                onOpenRun={openRun}
+              />
+            ) : view === 'runs' ? (
+              <RunsTab
+                runs={runs}
+                studies={studies}
+                currentRunId={res?.runId}
+                onOpenRun={openRun}
+              />
+            ) : !res || !C ? (
+              <div className="fv-empty">
+                <p>Run FVDAM, or open a run from the Runs tab, to see its results here.</p>
+              </div>
+            ) : view === 'steps' && res.core === 'python' ? (
               <div id="fvdam-steps">
                 <Suspense fallback={<p className="fv-status">Loading the step-by-step view…</p>}>
                   <StepByStep
@@ -617,6 +708,24 @@ function ContentView({
           </>
         )}
       </main>
+      {dialog && convergence.refiner && (
+        <ConvergenceDialog
+          refiner={convergence.refiner}
+          progress={convergence.progress}
+          study={dialogStudy}
+          runs={runs}
+          onRun={(settings) => {
+            setDialog({ after: studies.reduce((m, st) => Math.max(m, st.id), 0) });
+            convergence.run(settings);
+          }}
+          onCancel={convergence.cancel}
+          onClose={() => setDialog(null)}
+          onShowResults={() => {
+            setDialog(null);
+            setView('convergence');
+          }}
+        />
+      )}
     </div>
   );
 }

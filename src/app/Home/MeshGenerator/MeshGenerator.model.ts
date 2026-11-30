@@ -1,4 +1,5 @@
-import { ReactNode } from 'react';
+import { FvdamRun, MeshRefiner } from '../runs/runs.model';
+import { MutableRefObject, ReactNode } from 'react';
 // No model ficam as definições de types e interfaces do componente
 import { IState } from '/src/index.model';
 import { TemplateModel } from './templates';
@@ -140,6 +141,12 @@ export interface IMeshGeneratorControllerProps {
   solve: ISolveStatus;
   onSolveStale: (stale: boolean) => void;
   workspace: IWorkspace;
+  // refinamento da malha do modelo para o estudo de convergência (null: não dá para refinar)
+  onRefiner?: (refiner: MeshRefiner | null) => void;
+  // o Home lê o estado do modelo (como no .json) para o arquivo de modelo + resultados
+  modelDataRef?: MutableRefObject<(() => any) | null>;
+  // arquivo de modelo + resultados aberto: qual execução mostrar quando a malha chegar à análise
+  onSessionOpen?: (runId: number | null, runs: FvdamRun[]) => void;
 }
 
 // área de trabalho do workbench: o modelo (barra lateral + viewport) ou a análise

@@ -3,7 +3,7 @@
 import { useAppContext } from '../App.context';
 import { AppContext } from '../App.model';
 import HomeView from './Home.view';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   NodesInfo,
   Node,
@@ -19,13 +19,51 @@ import getMaterials from './getMaterials';
 import getElements from './getElements';
 import getFaces from './getFaces';
 import * as math from 'mathjs';
-import { executarFvdamPython, prepararFvdamPython } from './python/fvdamPython';
+import {
+  analisarConvergencia,
+  executarFvdamPython,
+  prepararFvdamPython
+} from './python/fvdamPython';
+import {
+  CONSTANT_KEYS,
+  Constants,
+  ConvergenceStudy,
+  FvdamRun,
+  MeshRefiner,
+  RunMesh,
+  StudySettings,
+  StudyProgress
+} from './runs/runs.model';
+import { fvtInfo } from './runs/fvtInfo';
+import { downloadText } from './Content/exportResults';
 import { IImportedMaterial } from './MeshGenerator/MeshGenerator.model';
 import { executarFvdamTs, cancelarFvdamTs, ExecucaoCancelada } from './typescript/fvdamTs';
 
 function HomeController() {
-  const { setError, setLoading, setCancelLoading, fvdamFile, setMeshData, log }: AppContext =
-    useAppContext();
+  const {
+    setError,
+    setLoading,
+    setCancelLoading,
+    fvdamFile,
+    setMeshData,
+    log,
+    runs,
+    setRuns,
+    studies,
+    setStudies
+  }: AppContext = useAppContext();
+  // refinamento da malha do modelo, oferecido pelo modelador (null: .fvt aberto direto,
+  // malha desatualizada ou sem malha)
+  const [refiner, setRefiner] = useState<MeshRefiner | null>(null);
+  // o modelo mudou depois de enviado (o refinamento não corresponde mais à malha resolvida)
+  const [inputStale, setInputStale] = useState(false);
+  // andamento do estudo de convergência em curso
+  const [studyProgress, setStudyProgress] = useState<StudyProgress | null>(null);
+  const cancelStudyRef = useRef(false);
+  // estado do modelo (como no .json), lido do modelador para o arquivo de modelo + resultados
+  const modelDataRef = useRef<(() => any) | null>(null);
+  // arquivo de modelo + resultados aberto: execução a mostrar quando a malha chegar
+  const pendingSession = useRef<{ runId: number | null; runs: FvdamRun[] } | null>(null);
   const [nodes, setNodes] = useState<Node[]>([]);
   const [nodesInfo, setNodesInfo] = useState<NodesInfo>({
     nodesX: 0,
@@ -103,6 +141,282 @@ function HomeController() {
     return { nodes, nodesInfo, materials, elements, faces };
   }
 
+  const nextRunId = () => runsRef.current.reduce((m, r) => Math.max(m, r.id), 0) + 1;
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
+  const studiesRef = useRef(studies);
+  studiesRef.current = studies;
+
+  // malha da execução: a do modelo enviado (refinamento e parâmetro) ou um .fvt aberto
+  function meshOf(subvolumes: number, faces: number, level?: number): RunMesh {
+    const model = refiner && !inputStale;
+    return {
+      refinement: model ? refiner.refinement : 'file',
+      level: model ? level ?? refiner.level : null,
+      subvolumes,
+      faces
+    };
+  }
+
+  async function makeRun(
+    fvt: string,
+    data: {
+      core: FvdamRun['core'];
+      coreDetails: string;
+      mesh: RunMesh;
+      timeMs: number;
+      constants: Constants;
+      C: number[][];
+      origin: FvdamRun['origin'];
+    }
+  ): Promise<FvdamRun> {
+    const info = await fvtInfo(fvt);
+    const model = refiner && !inputStale;
+    return {
+      id: nextRunId(),
+      createdAt: new Date().toISOString(),
+      support: model ? refiner.support : '',
+      periodicity: model ? refiner.periodicity : null,
+      ...data,
+      ...info,
+      fvtText: fvt
+    };
+  }
+
+  function addRun(run: FvdamRun) {
+    runsRef.current = [...runsRef.current, run];
+    setRuns(runsRef.current);
+  }
+
+  const constantsOf = (props: Record<string, number>) =>
+    Object.fromEntries(CONSTANT_KEYS.map((k) => [k, Number(props[k])])) as Constants;
+
+  const pythonDetails = (res: Awaited<ReturnType<typeof executarFvdamPython>>) => {
+    const v = res.versoes;
+    return `fvdam ${v.fvdam} · Python ${v.python} · NumPy ${v.numpy} · SciPy ${v.scipy} · Pyodide ${res.pyodide}`;
+  };
+
+  // ---------- estudo de convergência de malha ----------
+  // Gera as malhas pedindo ao modelador (parâmetro × razão a cada passo), resolve cada uma
+  // com o núcleo Python, guarda cada malha como uma execução e analisa a sequência no
+  // pacote Python (fvdam.convergencia). Para na primeira malha confirmada (se pedido) ou
+  // num limite. Cancelar para depois da malha em curso.
+  async function runConvergenceStudy(settings: StudySettings) {
+    if (!refiner) {
+      setError('This mesh cannot be refined: send a model from the modeler first.');
+      return;
+    }
+    const meshRefiner = refiner;
+    const studyId = studiesRef.current.reduce((m, st) => Math.max(m, st.id), 0) + 1;
+    let study: ConvergenceStudy = {
+      id: studyId,
+      name: `Convergence ${studyId}`,
+      createdAt: new Date().toISOString(),
+      settings,
+      runIds: [],
+      status: 'running',
+      stopReason: null,
+      analysis: null,
+      totalMs: 0
+    };
+    const save = (next: ConvergenceStudy) => {
+      study = next;
+      studiesRef.current = [...studiesRef.current.filter((st) => st.id !== next.id), next];
+      setStudies(studiesRef.current);
+    };
+    save(study);
+    cancelStudyRef.current = false;
+    log('info', `${study.name}: started (${settings.refinement}, start ${settings.start}).`);
+    const t0 = performance.now();
+    const meshes: { nivel: number; n_subvolumes: number; propriedades: Constants }[] = [];
+    let stopReason: string | null = null;
+    try {
+      for (let i = 0; i < settings.maxMeshes; i++) {
+        if (cancelStudyRef.current) break;
+        const level = Math.round(settings.start * Math.pow(settings.ratio, i));
+        setStudyProgress({ studyId, index: i, level, phase: 'meshing' });
+        const { fvt, subvolumes } = await meshRefiner.mesh(level);
+        if (subvolumes > settings.maxSubvolumes) {
+          stopReason = `the next mesh (${level}) has ${subvolumes.toLocaleString(
+            'en-US'
+          )} subvolumes, above the limit of ${settings.maxSubvolumes.toLocaleString('en-US')}`;
+          break;
+        }
+        const previous = meshes[meshes.length - 1];
+        if (previous && subvolumes <= previous.n_subvolumes) {
+          stopReason = `refining to ${level} did not add subvolumes (check the minimum subvolume size)`;
+          break;
+        }
+        if (cancelStudyRef.current) break;
+        setStudyProgress({ studyId, index: i, level, phase: 'solving', subvolumes });
+        const res = await executarFvdamPython(fvt, 'fvt');
+        const run = await makeRun(fvt, {
+          core: 'python',
+          coreDetails: pythonDetails(res),
+          mesh: {
+            refinement: meshRefiner.refinement,
+            level,
+            subvolumes: res.n_subvolumes,
+            faces: res.n_faces
+          },
+          timeMs: res.tempo_total_ms,
+          constants: constantsOf(res.propriedades),
+          C: res.C,
+          origin: { kind: 'study', studyId }
+        });
+        addRun(run);
+        meshes.push({ nivel: level, n_subvolumes: res.n_subvolumes, propriedades: run.constants });
+        const analysis = await analisarConvergencia(meshes, settings.criterion, settings.ratio);
+        save({
+          ...study,
+          runIds: [...study.runIds, run.id],
+          analysis,
+          totalMs: performance.now() - t0
+        });
+        log(
+          'info',
+          `${study.name}: ${level} → ${res.n_subvolumes.toLocaleString('en-US')} subvolumes in ${(
+            res.tempo_total_ms / 1000
+          ).toFixed(2)} s.`
+        );
+        if (settings.stopWhenConverged && analysis.convergida != null) break;
+        if ((performance.now() - t0) / 1000 > settings.maxTimeS && i < settings.maxMeshes - 1) {
+          stopReason = `the time limit of ${settings.maxTimeS} s was reached`;
+          break;
+        }
+      }
+      const a = study.analysis;
+      const converged = a?.convergida != null;
+      const status = cancelStudyRef.current
+        ? 'cancelled'
+        : converged
+        ? 'converged'
+        : 'not-converged';
+      if (!converged && !stopReason && status === 'not-converged')
+        stopReason = `${settings.maxMeshes} meshes were not enough for the criterion`;
+      save({ ...study, status, stopReason, totalMs: performance.now() - t0 });
+      if (status === 'converged' && a) {
+        const k = a.convergida as number;
+        log(
+          'ok',
+          `${study.name}: converged at ${a.niveis[k]} (${a.n_subvolumes[k].toLocaleString(
+            'en-US'
+          )} subvolumes).`
+        );
+      } else if (status === 'cancelled') log('warn', `${study.name}: cancelled.`);
+      else log('warn', `${study.name}: not converged — ${stopReason}.`);
+    } catch (error) {
+      save({
+        ...study,
+        status: 'failed',
+        stopReason: error instanceof Error ? error.message : String(error),
+        totalMs: performance.now() - t0
+      });
+      setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setStudyProgress(null);
+    }
+  }
+
+  // Abre uma execução no sistema todo: o modelo passa para a malha dela (o parâmetro de
+  // refinamento é regerado e conferido pelo hash da entrada), a célula da análise e os
+  // resultados também. Se o modelo mudou desde a execução (outro hash) ou não há modelo
+  // (.fvt aberto direto), o modelo fica como está e só a análise muda.
+  const OPENING = 'Opening the run...';
+  async function openRun(run: FvdamRun) {
+    let fvt = run.fvtText;
+    setLoading(OPENING);
+    try {
+      if (run.mesh.refinement !== 'file' && run.mesh.level != null) {
+        if (refiner && refiner.refinement === run.mesh.refinement) {
+          const prepared = await refiner.prepare(run.mesh.level);
+          const info = await fvtInfo(prepared.fvt);
+          if (info.inputHash === run.inputHash) {
+            prepared.commit();
+            fvt = prepared.fvt;
+            log('info', `Run #${run.id} opened: the model now uses its mesh.`);
+          } else {
+            log(
+              'warn',
+              `Run #${run.id}: the model changed since this run (different input), so the model was kept; only the analysis shows the run.`
+            );
+          }
+        } else {
+          log(
+            'warn',
+            `Run #${run.id}: the model's mesh cannot be regenerated now (mesh out of date or another mesh type); only the analysis shows the run.`
+          );
+        }
+      }
+      if (fvt) {
+        const parsed = await parseFile(fvt);
+        setNodes(parsed.nodes);
+        setMaterials(parsed.materials);
+        setNodesInfo(parsed.nodesInfo);
+        setElements(parsed.elements);
+        setFaces(parsed.faces);
+        setInputText(fvt);
+      }
+      setResults({
+        ...run.constants,
+        Ch: math.matrix(run.C),
+        core: run.core,
+        coreDetails: run.coreDetails,
+        fvtText: fvt,
+        runId: run.id
+      });
+      setElapsedTime(run.timeMs);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLoading(OPENING, false);
+    }
+  }
+
+  // Arquivo de modelo + resultados: o .json do modelo (com execuções e estudos) e a
+  // execução mostrada. Ao abrir, o app vai direto para a análise com ela.
+  function downloadSession() {
+    const getModel = modelDataRef.current;
+    if (!getModel) {
+      setError('There is no model to save.');
+      return;
+    }
+    const runId = results?.runId ?? null;
+    const data = { ...getModel(), open: { runId } };
+    const name = (fvdamFile?.name ?? 'model')
+      .replace(/\.(json|fvt)$/i, '')
+      .replace(/ - results$/, '');
+    downloadText(`${name} - results.json`, JSON.stringify(data, null, 2), 'application/json');
+    log('info', `Saved the model and ${runs.length} run(s) to "${name} - results.json".`);
+  }
+
+  // depois que a malha de um arquivo de modelo + resultados chega à análise: mostra a
+  // execução escolhida, se ela é desta malha (mesmo hash da entrada)
+  async function showPendingRun(text: string) {
+    const pending = pendingSession.current;
+    pendingSession.current = null;
+    if (!pending || pending.runId === null) return;
+    const run = pending.runs.find((r) => r.id === pending.runId);
+    if (!run) return;
+    const info = await fvtInfo(text);
+    if (info.inputHash !== run.inputHash) {
+      log('warn', `Run #${run.id} is not the mesh saved in this file; open it from the Runs tab.`);
+      return;
+    }
+    // a execução mostrada ganha o .fvt (célula e passo a passo)
+    setRuns((prev) => prev.map((r) => (r.id === run.id ? { ...r, fvtText: text } : r)));
+    setResults({
+      ...run.constants,
+      Ch: math.matrix(run.C),
+      core: run.core,
+      coreDetails: run.coreDetails,
+      fvtText: text,
+      runId: run.id
+    });
+    setElapsedTime(run.timeMs);
+    log('info', `Opened with the results of run #${run.id}.`);
+  }
+
   function handleEffectiveStiffness(Ch: math.MathCollection, core: FvdamCore = 'typescript') {
     const S = math.inv(Ch);
     // @ts-ignore
@@ -138,6 +452,7 @@ function HomeController() {
       core,
       coreDetails: 'mathjs (dense algebra)'
     });
+    return { E11, E22, E33, v23, v13, v12, G23, G13, G12 };
   }
 
   const PYTHON_LOADING = 'Finishing the Python download (first time only)...';
@@ -170,14 +485,24 @@ function HomeController() {
           }
         }
       });
-      const v = res.versoes;
+      const run = await makeRun(inputText, {
+        core: 'python',
+        coreDetails: pythonDetails(res),
+        mesh: meshOf(res.n_subvolumes, res.n_faces),
+        timeMs: res.tempo_total_ms,
+        constants: constantsOf(res.propriedades),
+        C: res.C,
+        origin: { kind: 'single' }
+      });
+      addRun(run);
       setResults({
         ...res.propriedades,
         Ch: math.matrix(res.C),
         core: 'python',
         fvtText: inputText,
+        runId: run.id,
         coreDetails:
-          `fvdam ${v.fvdam} · Python ${v.python} · NumPy ${v.numpy} · SciPy ${v.scipy} · Pyodide ${res.pyodide}` +
+          pythonDetails(res) +
           (res.tempo_carga_ms > 0
             ? ` · runtime loaded in ${(res.tempo_carga_ms / 1000).toFixed(1)} s`
             : '')
@@ -212,8 +537,19 @@ function HomeController() {
     setCancelLoading(() => () => cancelarFvdamTs());
     try {
       const res = await executarFvdamTs(inputText);
-      handleEffectiveStiffness(math.matrix(res.C));
+      const constants = handleEffectiveStiffness(math.matrix(res.C));
       setElapsedTime(res.tempo_ms);
+      const run = await makeRun(inputText, {
+        core: 'typescript',
+        coreDetails: 'mathjs (dense algebra)',
+        mesh: meshOf(elements.length, faces.length),
+        timeMs: res.tempo_ms,
+        constants: constantsOf(constants),
+        C: res.C,
+        origin: { kind: 'single' }
+      });
+      addRun(run);
+      setResults((prev) => (prev ? { ...prev, runId: run.id } : prev));
       log('ok', `FVDAM (TypeScript) finished in ${(res.tempo_ms / 1000).toFixed(2)} s.`);
     } catch (error) {
       if (!(error instanceof ExecucaoCancelada)) {
@@ -258,6 +594,9 @@ function HomeController() {
                 setFaces(faces);
                 setResults(undefined);
                 setInputText(text);
+                // outro arquivo: o histórico era do modelo anterior
+                setRuns((prev) => (prev.length > 0 ? [] : prev));
+                setStudies((prev) => (prev.length > 0 ? [] : prev));
                 // .fvt aberto direto: vai para a FVDAM (antes a seção nunca aparecia)
                 if (materials.length > 0 && nodes.length > 0) setPage('fvdam');
               })
@@ -283,6 +622,7 @@ function HomeController() {
           setFaces(faces);
           setResults(undefined);
           setInputText(file);
+          showPendingRun(file);
         })
         .catch((error) => setError(error))
         .finally(() => {
@@ -306,6 +646,22 @@ function HomeController() {
       elapsedTime={{ state: elapsedTime, set: setElapsedTime }}
       pythonStatus={pythonStatus}
       importMaterial={{ state: importMaterial, set: setImportMaterial }}
+      onRefiner={setRefiner}
+      modelDataRef={modelDataRef}
+      onSessionOpen={(runId, sessionRuns) => {
+        pendingSession.current = { runId, runs: sessionRuns };
+      }}
+      onInputStale={setInputStale}
+      convergence={{
+        refiner: inputStale ? null : refiner,
+        progress: studyProgress,
+        run: runConvergenceStudy,
+        cancel: () => {
+          cancelStudyRef.current = true;
+        },
+        openRun,
+        downloadSession
+      }}
     />
   );
 }

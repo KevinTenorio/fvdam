@@ -1,5 +1,36 @@
-import { createContext, useContext, useState, useMemo, useCallback } from 'react';
+import {
+  createContext,
+  useContext,
+  useState,
+  useMemo,
+  useCallback,
+  useEffect,
+  useRef
+} from 'react';
 import { loadUnitIds, saveUnitIds, unitSystemOf } from '/src/commons/units';
+import { ConvergenceStudy, FvdamRun } from './Home/runs/runs.model';
+
+// histórico de execuções guardado no navegador junto do salvamento automático do modelo
+// (sem o texto .fvt, que fica só na memória)
+export const RUNS_KEY = 'fvdam.runs';
+export function readStoredRuns(): { runs: FvdamRun[]; studies: ConvergenceStudy[] } | null {
+  try {
+    const raw = window.localStorage.getItem(RUNS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed?.runs)
+      ? { runs: parsed.runs, studies: parsed.studies ?? [] }
+      : null;
+  } catch {
+    return null;
+  }
+}
+// execução sem o .fvt (para salvar)
+export const storableRun = (run: FvdamRun): FvdamRun => {
+  const copy = { ...run };
+  delete copy.fvtText;
+  return copy;
+};
 
 // Mensagem do console do workbench
 export interface ConsoleMessage {
@@ -45,6 +76,32 @@ export function AppProvider({ children }: any) {
   }, []);
   const clearMessages = useCallback(() => setMessages([]), []);
 
+  // histórico de execuções do núcleo e estudos de convergência do modelo aberto
+  const [runs, setRuns] = useState<FvdamRun[]>([]);
+  const [studies, setStudies] = useState<ConvergenceStudy[]>([]);
+  // a primeira passada (histórico vazio ao abrir) não apaga o que está guardado: ele volta
+  // junto com o modelo, se o usuário restaurar o salvamento automático
+  const runsLoaded = useRef(false);
+  useEffect(() => {
+    if (!runsLoaded.current) {
+      runsLoaded.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      try {
+        if (runs.length === 0 && studies.length === 0) window.localStorage.removeItem(RUNS_KEY);
+        else
+          window.localStorage.setItem(
+            RUNS_KEY,
+            JSON.stringify({ runs: runs.map(storableRun), studies })
+          );
+      } catch {
+        // sem localStorage ou cheio: o histórico vale só nesta sessão (e vai no .json salvo)
+      }
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [runs, studies]);
+
   // Function to manage the global loading state. To start loading pass the message you want to display. To finish loading pass the same message and the false status.
   const setLoading = (message: string, status = true) => {
     if (status) {
@@ -89,9 +146,24 @@ export function AppProvider({ children }: any) {
       setUnitIds,
       messages,
       log,
-      clearMessages
+      clearMessages,
+      runs,
+      setRuns,
+      studies,
+      setStudies
     }),
-    [loadingMessages, errorMessages, fvdamFile, meshData, cancelLoading, unitIds, units, messages]
+    [
+      loadingMessages,
+      errorMessages,
+      fvdamFile,
+      meshData,
+      cancelLoading,
+      unitIds,
+      units,
+      messages,
+      runs,
+      studies
+    ]
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

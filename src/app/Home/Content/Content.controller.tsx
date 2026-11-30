@@ -18,7 +18,8 @@ function ContentController({
   pythonStatus,
   inputStale,
   onUseAsMaterial,
-  onShowModel
+  onShowModel,
+  convergence
 }: IContentControllerProps) {
   const { meshData }: AppContext = useAppContext();
   return (
@@ -36,6 +37,7 @@ function ContentController({
       inputStale={inputStale}
       onUseAsMaterial={onUseAsMaterial}
       onShowModel={onShowModel}
+      convergence={convergence}
     />
   );
 }

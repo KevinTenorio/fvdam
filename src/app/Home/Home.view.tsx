@@ -3,7 +3,7 @@
 // É exportado para o controller
 import { useAppContext } from '../App.context';
 import { AppContext } from '../App.model';
-import { useEffect, useState } from 'react';
+import { MutableRefObject, useEffect, useState } from 'react';
 import { LENGTH_UNITS, STRESS_UNITS } from '/src/commons/units';
 import { IState } from '/src/index.model';
 import {
@@ -20,6 +20,8 @@ import './Home.style.css';
 import MeshGenerator from './MeshGenerator';
 import { IImportedMaterial } from './MeshGenerator/MeshGenerator.model';
 import FvdamContent from './Content';
+import { FvdamRun, MeshRefiner } from './runs/runs.model';
+import { ConvergenceControls } from './Content/Content.model';
 
 interface HomeViewProps {
   handleFileRead: (file: any) => void;
@@ -35,6 +37,11 @@ interface HomeViewProps {
   elapsedTime: IState<number>;
   pythonStatus: PythonRuntimeStatus;
   importMaterial: IState<IImportedMaterial | null>;
+  onRefiner: (refiner: MeshRefiner | null) => void;
+  onInputStale: (stale: boolean) => void;
+  modelDataRef: MutableRefObject<(() => any) | null>;
+  onSessionOpen: (runId: number | null, runs: FvdamRun[]) => void;
+  convergence: ConvergenceControls;
 }
 function HomeView({
   handleFileRead,
@@ -49,7 +56,12 @@ function HomeView({
   parseFile,
   elapsedTime,
   pythonStatus,
-  importMaterial
+  importMaterial,
+  onRefiner,
+  onInputStale,
+  modelDataRef,
+  onSessionOpen,
+  convergence
 }: HomeViewProps) {
   const {
     fvdamFile,
@@ -194,7 +206,13 @@ function HomeView({
         handleFileRead={handleFileRead}
         parseFile={parseFile}
         solve={solve}
-        onSolveStale={setSolveStale}
+        onSolveStale={(stale) => {
+          setSolveStale(stale);
+          onInputStale(stale);
+        }}
+        onRefiner={onRefiner}
+        modelDataRef={modelDataRef}
+        onSessionOpen={onSessionOpen}
         workspace={{
           mode: solve.loaded ? workspace : 'model',
           set: setWorkspace,
@@ -210,6 +228,7 @@ function HomeView({
               handleExecuteFvdam={handleExecuteFvdam}
               pythonStatus={pythonStatus}
               inputStale={solveStale}
+              convergence={convergence}
               onUseAsMaterial={(material) => {
                 importMaterial.set(material);
                 setWorkspace('model');

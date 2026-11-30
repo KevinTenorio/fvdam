@@ -48,6 +48,8 @@ export interface Results {
   coreDetails?: string;
   // texto .fvt resolvido pelo núcleo Python (para o passo a passo)
   fvtText?: string;
+  // execução do histórico que este resultado mostra
+  runId?: number;
 }
 
 export type FvdamCore = 'typescript' | 'python';

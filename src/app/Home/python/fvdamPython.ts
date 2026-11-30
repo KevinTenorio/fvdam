@@ -1,3 +1,5 @@
+import { ConvergenceAnalysis } from '../runs/runs.model';
+
 // Cliente do worker Python: um único worker por aba, reaproveitado entre execuções.
 // O app chama prepararFvdamPython() ao abrir, então o Pyodide, o NumPy e o SciPy
 // já estão baixando (ou prontos) quando o usuário executa.
@@ -186,6 +188,24 @@ export function passoAPassoFvdam(texto: string, subvolume: number): Promise<Pass
   return new Promise((resolve, reject) => {
     pendentes.set(id, { resolve, reject });
     obterWorker().postMessage({ id, tipo: 'passos', texto, subvolume });
+  });
+}
+
+// Estudo de convergência de malha (fvdam.convergencia.analisar): variações entre malhas,
+// malha convergida, ordem observada e extrapolação de Richardson.
+export function analisarConvergencia(
+  malhas: { nivel: number | null; n_subvolumes: number; propriedades: Record<string, number> }[],
+  criterio: number,
+  razao: number
+): Promise<ConvergenceAnalysis> {
+  const id = ++proximoId;
+  return new Promise((resolve, reject) => {
+    pendentes.set(id, { resolve, reject });
+    obterWorker().postMessage({
+      id,
+      tipo: 'convergencia',
+      texto: JSON.stringify({ malhas, criterio, razao })
+    });
   });
 }
 

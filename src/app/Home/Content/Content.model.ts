@@ -11,6 +11,19 @@ import {
   PythonRuntimeStatus
 } from '/src/app/Home/Home.model';
 import { IImportedMaterial } from '/src/app/Home/MeshGenerator/MeshGenerator.model';
+import { FvdamRun, MeshRefiner, StudyProgress, StudySettings } from '/src/app/Home/runs/runs.model';
+
+// estudo de convergência e histórico de execuções (vêm do Home)
+export interface ConvergenceControls {
+  // null: a malha não pode ser refinada (.fvt aberto direto ou modelo mudado depois do envio)
+  refiner: MeshRefiner | null;
+  progress: StudyProgress | null;
+  run: (settings: StudySettings) => Promise<void>;
+  cancel: () => void;
+  openRun: (run: FvdamRun) => Promise<void>;
+  // baixa o .json com o modelo, as execuções e a execução mostrada
+  downloadSession: () => void;
+}
 
 export interface IContentControllerProps {
   nodes: IState<Node[]>;
@@ -25,6 +38,7 @@ export interface IContentControllerProps {
   inputStale: boolean;
   onUseAsMaterial: (material: IImportedMaterial) => void;
   onShowModel: () => void;
+  convergence: ConvergenceControls;
 }
 export interface IContentViewProps {
   nodes: IState<Node[]>;
@@ -40,4 +54,5 @@ export interface IContentViewProps {
   inputStale: boolean;
   onUseAsMaterial: (material: IImportedMaterial) => void;
   onShowModel: () => void;
+  convergence: ConvergenceControls;
 }

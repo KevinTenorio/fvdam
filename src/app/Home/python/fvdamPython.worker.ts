@@ -12,12 +12,14 @@ const fontes = import.meta.glob('/python/src/fvdam/*.py', { as: 'raw', eager: tr
 >;
 
 // 'preparar': só carrega o runtime (o app manda ao abrir); 'executar': roda o núcleo;
-// 'malha': gera a malha ajustada ao contorno (fvdam.web.malha_ajustada) para o modelador
+// 'malha': gera a malha ajustada ao contorno (fvdam.web.malha_ajustada) para o modelador;
+// 'convergencia': analisa as malhas de um estudo de convergência (fvdam.web.convergencia_texto)
 type Pedido =
   | { id: number; tipo: 'preparar' }
   | { id: number; tipo: 'executar'; texto: string; formato: 'fvt' | 'json' }
   | { id: number; tipo: 'malha'; especificacao: string }
-  | { id: number; tipo: 'passos'; texto: string; subvolume: number };
+  | { id: number; tipo: 'passos'; texto: string; subvolume: number }
+  | { id: number; tipo: 'convergencia'; texto: string };
 
 // tipos mínimos do Pyodide usados aqui
 interface PyProxy {
@@ -105,6 +107,14 @@ ctx.onmessage = async (ev) => {
         tipo: 'resultado',
         resultado: { ...malha, tempo_ms: performance.now() - t1 }
       });
+      return;
+    }
+    if (pedido.tipo === 'convergencia') {
+      // análise de um estudo de convergência (fvdam.web.convergencia_texto)
+      const proxyConv: PyProxy = web.convergencia_texto(pedido.texto);
+      const analise = proxyConv.toJs({ dict_converter: Object.fromEntries });
+      proxyConv.destroy();
+      ctx.postMessage({ id, tipo: 'resultado', resultado: analise });
       return;
     }
     if (pedido.tipo === 'passos') {

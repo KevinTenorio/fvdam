@@ -9,7 +9,7 @@ import {
   IAutosave
 } from './MeshGenerator.model';
 import MeshGeneratorView from './MeshGenerator.view';
-import { useAppContext } from '../../App.context';
+import { useAppContext, readStoredRuns, RUNS_KEY, storableRun } from '../../App.context';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { gerarMalha, cancelarGeracaoMalha, GeracaoCancelada } from './meshGeneratorClient';
 import { AppContext } from '../../App.model';
@@ -18,7 +18,9 @@ import { buildInclusions, emptySetup, IInclusionSetup, radiusOf } from './inclus
 import { gerarMalhaAjustada } from '../python/fvdamPython';
 import { typing } from './typing';
 import { regionLocator } from './regionIndex';
-import { orthotropicFvtLine, validateOrthotropic } from './orthotropic';
+import { validateOrthotropic } from './orthotropic';
+import { buildFvtText } from './fvtWriter';
+import { MeshRefiner } from '../runs/runs.model';
 import generateUuid from '/src/commons/generateUuid';
 import generateColor from '/src/commons/generateColor';
 
@@ -44,7 +46,10 @@ function MeshGeneratorController({
   handleFileRead,
   solve,
   onSolveStale,
-  workspace
+  workspace,
+  onRefiner,
+  modelDataRef,
+  onSessionOpen
 }: IMeshGeneratorControllerProps) {
   const [unitCellWidth, setUnitCellWidth] = useState<number | null>(null);
   const [unitCellHeight, setUnitCellHeight] = useState<number | null>(null);
@@ -73,8 +78,18 @@ function MeshGeneratorController({
     vertical: true
   });
   const [correctedFacesIds, setCorrectedFacesIds] = useState<number[]>([]);
-  const { meshData, setMeshData, setError, setLoading, setCancelLoading, log }: AppContext =
-    useAppContext();
+  const {
+    meshData,
+    setMeshData,
+    setError,
+    setLoading,
+    setCancelLoading,
+    log,
+    runs,
+    setRuns,
+    studies,
+    setStudies
+  }: AppContext = useAppContext();
   const [maxElemSize, setMaxElemSize] = useState<number>(1);
   const [minElemSize, setMinElemSize] = useState<number>(0);
   // muda a cada malha nova (gerada, aberta ou restaurada): parte da assinatura do que foi enviado à FVDAM
@@ -88,12 +103,12 @@ function MeshGeneratorController({
   // a malha fica desatualizada e não pode ser enviada à FVDAM sem regerar.
   const LOADED = '__loaded__';
   const [meshSignature, setMeshSignature] = useState<string | null>(null);
-  const signatureOf = (regionsList: IMeshRegion[]) =>
+  const signatureOf = (regionsList: IMeshRegion[], divisions = divisionsByRegion) =>
     JSON.stringify([
       unitCellWidth,
       unitCellHeight,
       regionsList.map((r) => [r.x, r.y, r.width, r.height, r.materialId]),
-      divisionsByRegion,
+      divisions,
       maxElemSize,
       minElemSize,
       supportType,
@@ -138,6 +153,30 @@ function MeshGeneratorController({
       setPeriodicity(meshData.periodicity);
       // definição das inclusões (opcional; .json antigos não têm)
       setInclusionSetup(meshData.inclusions ?? emptySetup());
+      // histórico de execuções e estudos de convergência (opcionais)
+      setRuns(Array.isArray(meshData.runs) ? meshData.runs : []);
+      setStudies(Array.isArray(meshData.studies) ? meshData.studies : []);
+      // arquivo de modelo + resultados: abre direto na análise, com a execução escolhida
+      if (meshData.open && meshData.elements?.length > 0) {
+        onSessionOpen?.(
+          typeof meshData.open.runId === 'number' ? meshData.open.runId : null,
+          Array.isArray(meshData.runs) ? meshData.runs : []
+        );
+        const text = buildFvtText({
+          nodes: meshData.nodes,
+          materials: meshData.materials,
+          elements: meshData.elements,
+          faces: meshData.faces,
+          regions: meshData.regions ?? [],
+          elementMaterials: meshData.elementMaterials ?? null,
+          correctedFacesIds: meshData.correctedFacesIds,
+          supportedFaces: meshData.supportedFaces
+        });
+        markSent.current = meshData.elements;
+        handleFileRead(text, true);
+        page.set('fvdam');
+        workspace.set('analysis');
+      }
     } else {
       setNodes([]);
       setFaces([]);
@@ -155,6 +194,8 @@ function MeshGeneratorController({
       setPeriodicity({ horizontal: true, vertical: true });
       setInclusionSetup(emptySetup());
       setMeshSignature(null);
+      setRuns((prev) => (prev.length > 0 ? [] : prev));
+      setStudies((prev) => (prev.length > 0 ? [] : prev));
       page.set('mesh');
     }
   }, [meshData]);
@@ -220,9 +261,8 @@ function MeshGeneratorController({
   // (fvdam.ajustada) no mesmo worker do núcleo. Substitui as regiões e a malha; o material
   // vai com cada subvolume.
   const GENERATING_FITTED = 'Generating the fitted mesh (Python)...';
-  async function generateFittedMesh() {
+  async function generateFittedMesh(setup: IInclusionSetup = inclusionSetup) {
     if (unitCellWidth === null || unitCellHeight === null) return;
-    const setup = inclusionSetup;
     setLoading(GENERATING_FITTED);
     try {
       const mesh = await gerarMalhaAjustada({
@@ -278,17 +318,20 @@ function MeshGeneratorController({
     }
   }
 
-  async function generateMesh() {
+  // o modelo é o das inclusões com malha ajustada (método ajustado, alguma inclusão e
+  // nenhuma região nova)
+  const isFittedModel = () =>
+    inclusionSetup.method === 'fitted' &&
+    inclusionSetup.inclusions.length > 0 &&
+    regions.length === 0;
+
+  async function generateMesh(divisions = divisionsByRegion) {
     if (unitCellWidth === null || unitCellHeight === null) return null;
     if (elementMaterials) {
       // malha ajustada: regera a partir das inclusões, enquanto o modelo ainda for o das
       // inclusões (método ajustado, alguma inclusão e nenhuma região nova). Se o usuário
       // apagou as inclusões ou desenhou regiões depois, a malha volta a ser a das regiões.
-      const fittedModel =
-        inclusionSetup.method === 'fitted' &&
-        inclusionSetup.inclusions.length > 0 &&
-        regions.length === 0;
-      if (fittedModel) {
+      if (isFittedModel()) {
         await generateFittedMesh();
         return null;
       }
@@ -302,7 +345,7 @@ function MeshGeneratorController({
       unitCellWidth,
       unitCellHeight,
       regions,
-      divisionsByRegion,
+      divisionsByRegion: divisions,
       maxElemSize,
       minElemSize,
       supportType,
@@ -324,7 +367,7 @@ function MeshGeneratorController({
       );
       setRegions(mesh.regions);
       // a geração divide as regiões nas linhas da malha: a assinatura vale para as regiões divididas
-      setMeshSignature(signatureOf(mesh.regions));
+      setMeshSignature(signatureOf(mesh.regions, divisions));
       setNodes(mesh.nodes);
       setFaces(mesh.faces);
       setElements(mesh.elements);
@@ -479,6 +522,20 @@ function MeshGeneratorController({
     supportedFaces
   ]);
   const [sentSignature, setSentSignature] = useState<string | null>(null);
+  // malha trocada ao abrir uma execução: vale como enviada assim que o estado assentar
+  // (espera o render em que a malha nova já está no estado: mesmo array de subvolumes)
+  const markSent = useRef<number[][] | null>(null);
+  useEffect(() => {
+    if (
+      markSent.current &&
+      elements === markSent.current &&
+      !meshStale &&
+      meshSignature !== LOADED
+    ) {
+      markSent.current = null;
+      setSentSignature(inputSignature);
+    }
+  });
   const solveStale = solve.loaded && sentSignature !== null && sentSignature !== inputSignature;
   useEffect(() => onSolveStale(solveStale), [solveStale]);
 
@@ -701,6 +758,11 @@ function MeshGeneratorController({
     const d = pendingRestore.data;
     resetHistory();
     applySnapshot({ ...d, meshVersion: meshVersion + 1 });
+    const stored = readStoredRuns();
+    if (stored) {
+      setRuns(stored.runs);
+      setStudies(stored.studies);
+    }
     setPendingRestore(null);
     page.set('mesh');
     log(
@@ -713,6 +775,7 @@ function MeshGeneratorController({
     setPendingRestore(null);
     try {
       window.localStorage.removeItem(AUTOSAVE_KEY);
+      window.localStorage.removeItem(RUNS_KEY);
     } catch {
       // nada a fazer
     }
@@ -731,168 +794,16 @@ function MeshGeneratorController({
   }
 
   function generateFvtFile(isDownload = true) {
-    const lines: string[] = [];
-
-    // Write nodes
-    lines.push('');
-    lines.push('%NODE');
-    lines.push(nodes.length.toString());
-    lines.push('');
-    lines.push('%NODE.COORD');
-    lines.push(nodes.length.toString());
-    for (let i = 1; i < nodes.length + 1; i++) {
-      const node = nodes[i - 1];
-      lines.push(i.toString() + '\t' + node[0].toString() + '\t' + node[1].toString() + '\t' + '0');
-    }
-
-    // Write materials
-    lines.push('');
-    lines.push('%MATERIAL');
-    lines.push(materials.length.toString());
-    lines.push('');
-    lines.push('%MATERIAL.LABEL');
-    lines.push(materials.length.toString());
-    for (let i = 1; i < materials.length + 1; i++) {
-      const material = materials[i - 1];
-      lines.push(i.toString() + '\t' + "'" + material.label + "'");
-    }
-    // Sem fase ortotrópica, a saída é a de sempre. Com alguma, as isotrópicas vão para
-    // %MATERIAL.ISOTROPIC e as ortotrópicas para %MATERIAL.ORTHOTROPIC, cada uma com o
-    // número da sua posição na lista (o mesmo formato do gerar_fvt do núcleo Python).
-    const isotropicIds: number[] = [];
-    const orthotropicIds: number[] = [];
-    materials.forEach((material, index) =>
-      (material.orthotropic ? orthotropicIds : isotropicIds).push(index + 1)
-    );
-    if (isotropicIds.length > 0 || orthotropicIds.length === 0) {
-      lines.push('');
-      lines.push('%MATERIAL.ISOTROPIC');
-      lines.push(isotropicIds.length.toString());
-      for (const i of isotropicIds) {
-        const material = materials[i - 1];
-        lines.push(i.toString() + '\t' + String(material.young) + '\t' + String(material.poisson));
-      }
-    }
-    if (orthotropicIds.length > 0) {
-      lines.push('');
-      lines.push('%MATERIAL.ORTHOTROPIC');
-      lines.push(orthotropicIds.length.toString());
-      for (const i of orthotropicIds) {
-        const orthotropic = materials[i - 1].orthotropic;
-        if (orthotropic) lines.push(orthotropicFvtLine(i, orthotropic));
-      }
-    }
-
-    // Write elements
-    const regionAt = regionLocator(regions);
-    // material de cada região, pela posição na lista (antes um findIndex por subvolume)
-    const materialIndex = new Map<string, number>();
-    materials.forEach((material, index) => {
-      if (!materialIndex.has(material.id)) materialIndex.set(material.id, index);
+    const text = buildFvtText({
+      nodes,
+      materials,
+      elements,
+      faces,
+      regions,
+      elementMaterials,
+      correctedFacesIds,
+      supportedFaces
     });
-    lines.push('');
-    lines.push('%ELEMENT');
-    lines.push(elements.length.toString());
-    lines.push('');
-    lines.push('%ELEMENT.C4');
-    lines.push(elements.length.toString());
-    for (let i = 1; i < elements.length + 1; i++) {
-      const element = elements[i - 1];
-      const elementCenter = [
-        (nodes[element[0]][0] +
-          nodes[element[1]][0] +
-          nodes[element[2]][0] +
-          nodes[element[3]][0]) /
-          4,
-        (nodes[element[0]][1] +
-          nodes[element[1]][1] +
-          nodes[element[2]][1] +
-          nodes[element[3]][1]) /
-          4
-      ];
-      // primeira região que contém o centro (mesmo critério do find de antes, com índice)
-      // malha ajustada: material do próprio subvolume; senão, o da região que contém o centro
-      const region = elementMaterials ? null : regionAt(elementCenter[0], elementCenter[1]);
-      const materialId = elementMaterials ? elementMaterials[i - 1] : region?.materialId;
-      const materialNumber =
-        (materialId !== undefined ? materialIndex.get(materialId) ?? -1 : -1) + 1;
-      lines.push(
-        i.toString() +
-          '\t' +
-          materialNumber +
-          '\t' +
-          '0' +
-          '\t' +
-          '3' +
-          '\t' +
-          (element[0] + 1).toString() +
-          '\t' +
-          (element[1] + 1).toString() +
-          '\t' +
-          (element[2] + 1).toString() +
-          '\t' +
-          (element[3] + 1).toString()
-      );
-    }
-
-    // Write faces
-    // primeira face com os dois nós, em qualquer ordem (antes um findIndex por face de subvolume)
-    const faceIndexByNodes = new Map<string, number>();
-    faces.forEach((face, index) => {
-      const direct = face[0] + ',' + face[1];
-      const reverse = face[1] + ',' + face[0];
-      if (!faceIndexByNodes.has(direct)) faceIndexByNodes.set(direct, index);
-      if (!faceIndexByNodes.has(reverse)) faceIndexByNodes.set(reverse, index);
-    });
-    const faceOf = (a: number, b: number) => faceIndexByNodes.get(a + ',' + b) ?? -1;
-    lines.push('');
-    lines.push('%ELEMENT.C4.FACES');
-    lines.push(elements.length.toString());
-    for (let i = 1; i < elements.length + 1; i++) {
-      const element = elements[i - 1];
-      const correctedFace1 = correctedFacesIds[faceOf(element[0], element[1])] + 1;
-      const correctedFace2 = correctedFacesIds[faceOf(element[1], element[2])] + 1;
-      const correctedFace3 = correctedFacesIds[faceOf(element[2], element[3])] + 1;
-      const correctedFace4 = correctedFacesIds[faceOf(element[3], element[0])] + 1;
-      lines.push(
-        i.toString() +
-          '\t' +
-          correctedFace1.toString() +
-          '\t' +
-          correctedFace2.toString() +
-          '\t' +
-          correctedFace3.toString() +
-          '\t' +
-          correctedFace4.toString()
-      );
-    }
-
-    // Write faces supports
-    lines.push('');
-    lines.push('%LOAD.CASE.PRESCRIBED.DISPLACEMENT');
-    lines.push(
-      ([...new Set(supportedFaces.map((face) => correctedFacesIds[face]))].length * 2).toString()
-    );
-    lines.push('');
-    lines.push('%LOAD.CASE.FACE.PRESCRIBED.DISPLACEMENT');
-    lines.push(
-      ([...new Set(supportedFaces.map((face) => correctedFacesIds[face]))].length * 2).toString()
-    );
-    const faceSupports: number[] = [];
-    for (let i = 1; i < supportedFaces.length + 1; i++) {
-      const face = supportedFaces[i - 1];
-      const correctedFace = correctedFacesIds[face] + 1;
-      if (faceSupports.includes(correctedFace)) continue;
-      faceSupports.push(correctedFace);
-      lines.push(
-        (i * 2 - 1).toString() + '\t' + correctedFace.toString() + '\t' + '1' + '\t' + '0'
-      );
-      lines.push((i * 2).toString() + '\t' + correctedFace.toString() + '\t' + '2' + '\t' + '0');
-    }
-    lines.push('');
-    lines.push('%END');
-
-    const text = lines.join('\n');
 
     if (isDownload) {
       const blob = new Blob([text], { type: 'text/plain' });
@@ -907,8 +818,9 @@ function MeshGeneratorController({
     }
   }
 
-  function generateJsonFile(isDownload = true) {
-    const data = {
+  // estado do modelo como no .json salvo (também para o arquivo de modelo + resultados)
+  function modelData() {
+    return {
       nodes: nodes,
       faces: faces,
       elements: elements,
@@ -925,8 +837,16 @@ function MeshGeneratorController({
       // só quando há inclusões definidas; o núcleo Python e os scripts de regressão ignoram
       ...(inclusionSetup.inclusions.length > 0 ? { inclusions: inclusionSetup } : {}),
       // malha ajustada: material de cada subvolume (o gerar_fvt do Python também lê)
-      ...(elementMaterials ? { elementMaterials } : {})
+      ...(elementMaterials ? { elementMaterials } : {}),
+      // histórico de execuções e estudos de convergência (sem o .fvt de cada execução);
+      // o núcleo Python e os scripts de regressão ignoram estas chaves
+      ...(runs.length > 0 || studies.length > 0 ? { runs: runs.map(storableRun), studies } : {})
     };
+  }
+  if (modelDataRef) modelDataRef.current = modelData;
+
+  function generateJsonFile(isDownload = true) {
+    const data = modelData();
     ownMeshData.current = data;
     setMeshData(data);
 
@@ -942,6 +862,129 @@ function MeshGeneratorController({
       a.click();
     }
   }
+
+  // ---------- refinamento para o estudo de convergência ----------
+  // O estudo (na área de análise) pede malhas do modelo com o parâmetro de refinamento
+  // dobrado: n da malha ajustada ou divisões por região. As malhas saem como .fvt sem
+  // mudar o modelo; "apply" passa a usar um parâmetro no modelo e gera a malha.
+  const refiner = useMemo<MeshRefiner | null>(() => {
+    if (unitCellWidth === null || unitCellHeight === null || elements.length === 0 || meshStale)
+      return null;
+    const width = unitCellWidth;
+    const height = unitCellHeight;
+    const fitted = !!elementMaterials && isFittedModel();
+    if (!fitted && (elementMaterials || regions.length === 0)) return null;
+    const setup = inclusionSetup;
+    const baseRegions = regions;
+    // malha do modelo com o parâmetro dado, sem mexer no estado; devolve o .fvt e os dados
+    const build = async (level: number) => {
+      if (fitted) {
+        const m = await gerarMalhaAjustada({
+          largura: width,
+          altura: height,
+          n: level,
+          idsMateriais: materials.map((mat) => mat.id),
+          materialFora: setup.matrixMaterialId,
+          inclusoes: setup.inclusions.map((inc) => ({
+            cx: inc.cx ?? 0,
+            cy: inc.cy ?? 0,
+            raio: radiusOf(inc, width, height),
+            material: inc.materialId
+          }))
+        });
+        const data = {
+          nodes: m.nodes,
+          faces: m.faces,
+          elements: m.elements,
+          supportedFaces: m.supportedFaces,
+          elementsFaces: m.elementsFaces,
+          correctedFacesIds: m.correctedFacesIds,
+          regions: [] as IMeshRegion[],
+          elementMaterials: m.elementMaterials as string[] | null
+        };
+        return { fvt: buildFvtText({ ...data, materials }), subvolumes: m.elements.length, data };
+      }
+      const { mesh } = await gerarMalha({
+        unitCellWidth: width,
+        unitCellHeight: height,
+        regions: baseRegions,
+        divisionsByRegion: level,
+        maxElemSize,
+        minElemSize,
+        supportType,
+        periodicity
+      });
+      if (!mesh) throw new Error('The mesh generator returned no mesh.');
+      const data = {
+        nodes: mesh.nodes,
+        faces: mesh.faces,
+        elements: mesh.elements,
+        supportedFaces: mesh.supportedFaces,
+        elementsFaces: mesh.elementsFaces,
+        correctedFacesIds: mesh.correctedFacesIds,
+        regions: mesh.regions,
+        elementMaterials: null as string[] | null
+      };
+      return {
+        fvt: buildFvtText({ ...data, materials }),
+        subvolumes: mesh.elements.length,
+        data
+      };
+    };
+    return {
+      refinement: fitted ? 'fitted' : 'regions',
+      level: fitted ? setup.n ?? 16 : divisionsByRegion,
+      // a malha ajustada prende uma face (como o Central)
+      support: fitted ? 'central' : supportType,
+      periodicity,
+      mesh: async (level: number) => {
+        const { fvt, subvolumes } = await build(level);
+        return { fvt, subvolumes };
+      },
+      prepare: async (level: number) => {
+        const built = await build(level);
+        return {
+          fvt: built.fvt,
+          commit: () => {
+            // undo pega a troca como um passo; a malha nova vale como enviada
+            setMeshVersion((v) => v + 1);
+            setNodes(built.data.nodes);
+            setFaces(built.data.faces);
+            setElements(built.data.elements);
+            setSupportedFaces(built.data.supportedFaces);
+            setElementsFaces(built.data.elementsFaces);
+            setCorrectedFacesIds(built.data.correctedFacesIds);
+            setRegions(built.data.regions);
+            setElementMaterials(built.data.elementMaterials);
+            if (fitted) {
+              const next = { ...setup, n: level };
+              setInclusionSetup(next);
+              setMeshSignature(fittedSignature(next));
+            } else {
+              setDivisionsByRegion(level);
+              setMeshSignature(signatureOf(built.data.regions, level));
+            }
+            markSent.current = built.data.elements;
+          }
+        };
+      }
+    };
+  }, [
+    unitCellWidth,
+    unitCellHeight,
+    elements,
+    meshStale,
+    elementMaterials,
+    regions,
+    inclusionSetup,
+    divisionsByRegion,
+    maxElemSize,
+    minElemSize,
+    supportType,
+    periodicity,
+    materials
+  ]);
+  useEffect(() => onRefiner?.(refiner), [refiner]);
 
   return (
     <MeshGeneratorView
@@ -973,7 +1016,7 @@ function MeshGeneratorController({
         state: faces,
         set: setFaces
       }}
-      generateMesh={generateMesh}
+      generateMesh={() => generateMesh()}
       stuffToShow={{
         state: stuffToShow,
         set: setStuffToShow
