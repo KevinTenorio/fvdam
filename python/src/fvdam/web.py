@@ -37,6 +37,7 @@ def homogeneizar_texto(texto: str, formato: str = "fvt", faces_repetidas: str = 
         "n_subvolumes": int(res.n_subvolumes),
         "n_faces": int(res.n_faces),
         "tempo_s": float(res.tempo_s),
+        "solucao": res.solucao,
         "versoes": versoes(),
     }
 

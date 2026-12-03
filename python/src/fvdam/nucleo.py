@@ -113,6 +113,7 @@ class Resultado:
     tempo_s: float
     concentracao: np.ndarray  # (ne, 6, 6) matrizes de concentração por subvolume
     detalhe: dict | None = None  # passo a passo de um subvolume (ver `homogeneizar(detalhe=q)`)
+    solucao: dict | None = None  # resíduo e tentativas dos sistemas no plano e antiplano (A52)
 
 
 def constantes_engenharia(C: np.ndarray) -> dict:
@@ -159,6 +160,74 @@ def _montar_vetor(LM, fe, n, manter):
     for c in range(fe.shape[2]):
         np.add.at(out[:, c], LM[manter], fe[:, :, c][manter])
     return out
+
+
+# ------------------------------------------------------------------ solução dos sistemas globais
+
+# Resíduo aceito: ‖K·u − f‖∞ / ‖f‖∞ (A52).
+TOL_RESIDUO = 1e-10
+
+# Ordenações tentadas se a primeira solução não passar no resíduo (A52). A primeira tentativa
+# é sempre o `splu` padrão, para que os resultados de antes não mudem.
+_ORDENACOES_ALTERNATIVAS = (
+    {"permc_spec": "MMD_AT_PLUS_A"},
+    {"permc_spec": "NATURAL", "diag_pivot_thresh": 1.0},
+)
+
+# Acima disto o último recurso (norma mínima, denso) fica caro demais e o núcleo para com erro.
+_MAX_GL_DENSO = 4000
+
+
+class SistemaSingular(RuntimeError):
+    """O sistema global não foi resolvido com precisão por nenhuma das tentativas."""
+
+
+def _residuo(K, u: np.ndarray, f: np.ndarray) -> float:
+    """‖K·u − f‖∞ / ‖f‖∞ (com f nula, ‖K·u‖∞; zero se u também é nula)."""
+    r = np.abs(K @ u - f).max(initial=0.0)
+    nf = np.abs(f).max(initial=0.0)
+    return float(r / nf) if nf > 0 else float(r)
+
+
+def _resolver(K, f: np.ndarray, problema: str):
+    """Resolve K·u = f e confere a solução pelo resíduo (A52).
+
+    Com número par de subvolumes por direção periódica, a rigidez no plano tem um modo
+    nulo além do corpo rígido (uma rotação alternada dos subvolumes). O sistema continua
+    consistente e o C* não depende da componente da solução nesse modo, mas o `splu` pode
+    encontrar um pivô quase nulo e devolver a solução somada a ~10¹⁷ vezes o modo, o que
+    destrói a parte útil no arredondamento (resíduo da ordem de 10 a 100; caso de duas
+    faixas com n = 2 na A10). Isso depende da plataforma e do arredondamento.
+
+    1. `splu` padrão (o mesmo de antes: quando passa, nada muda).
+    2. Se o resíduo passar de TOL_RESIDUO, outras ordenações do SuperLU.
+    3. Em último caso, a solução de norma mínima (densa, sem componente no modo), se o
+       sistema for pequeno; senão, `SistemaSingular`.
+
+    Devolve (u, info), com info = {"residuo", "tentativas", "metodo"}.
+    """
+    tentativas = 0
+    for opcoes in ({},) + _ORDENACOES_ALTERNATIVAS:
+        tentativas += 1
+        try:
+            u = spla.splu(K, **opcoes).solve(f)
+        except RuntimeError:  # pivô exatamente nulo ("Factor is exactly singular")
+            continue
+        r = _residuo(K, u, f)
+        if r <= TOL_RESIDUO:
+            metodo = "splu" if not opcoes else "splu " + ", ".join(f"{k}={v}" for k, v in opcoes.items())
+            return u, {"residuo": r, "tentativas": tentativas, "metodo": metodo}
+    if K.shape[0] <= _MAX_GL_DENSO:
+        tentativas += 1
+        u = np.linalg.lstsq(K.toarray(), f, rcond=None)[0]
+        r = _residuo(K, u, f)
+        if r <= TOL_RESIDUO:
+            return u, {"residuo": r, "tentativas": tentativas, "metodo": "norma mínima (lstsq)"}
+    raise SistemaSingular(
+        f"The {problema} system could not be solved accurately after {tentativas} attempts "
+        "(singular stiffness matrix). With an even number of subvolumes per periodic direction "
+        "the in-plane matrix has a spurious zero-energy mode; try an odd number of subvolumes."
+    )
 
 
 def homogeneizar(malha: Malha, faces_repetidas: str = "somar", detalhe: int | None = None) -> Resultado:
@@ -322,8 +391,8 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "somar", detalhe: int | No
 
     UIn = np.zeros((2 * nf, 4))
     UOut = np.zeros((nf, 2))
-    UIn[livresIn] = spla.splu(KgIn[livresIn][:, livresIn]).solve(fIn)
-    UOut[livresOut] = spla.splu(KgOut[livresOut][:, livresOut]).solve(fOut)
+    UIn[livresIn], solucaoIn = _resolver(KgIn[livresIn][:, livresIn], fIn, "in-plane")
+    UOut[livresOut], solucaoOut = _resolver(KgOut[livresOut][:, livresOut], fOut, "out-of-plane")
 
     uIn = UIn[LMIn]  # (ne, 8, 4): deslocamentos das faces do subvolume (zero nos presos)
     uOut = UOut[LMOut]  # (ne, 4, 2)
@@ -383,6 +452,7 @@ def homogeneizar(malha: Malha, faces_repetidas: str = "somar", detalhe: int | No
         tempo_s=tempo,
         concentracao=_espelhar(Conc),
         detalhe=det,
+        solucao={"plano": solucaoIn, "antiplano": solucaoOut},
     )
 
 

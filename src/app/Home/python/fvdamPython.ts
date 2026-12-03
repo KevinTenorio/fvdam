@@ -17,6 +17,8 @@ export interface ResultadoPython {
   tempo_carga_ms: number; // carga do Pyodide (só no primeiro resultado; 0 nos seguintes)
   pyodide: string;
   versoes: Record<string, string>;
+  // resíduo e tentativas dos sistemas no plano e antiplano (A52); ausente em pacotes antigos
+  solucao?: Record<'plano' | 'antiplano', { residuo: number; tentativas: number; metodo: string }>;
 }
 
 export type EtapaPython = 'carregando' | 'executando';

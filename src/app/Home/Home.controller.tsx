@@ -193,7 +193,15 @@ function HomeController() {
 
   const pythonDetails = (res: Awaited<ReturnType<typeof executarFvdamPython>>) => {
     const v = res.versoes;
-    return `fvdam ${v.fvdam} · Python ${v.python} · NumPy ${v.numpy} · SciPy ${v.scipy} · Pyodide ${res.pyodide}`;
+    const base = `fvdam ${v.fvdam} · Python ${v.python} · NumPy ${v.numpy} · SciPy ${v.scipy} · Pyodide ${res.pyodide}`;
+    const s = res.solucao;
+    if (!s) return base;
+    // A52: resíduo ‖K·u − f‖/‖f‖ dos dois sistemas e aviso quando o núcleo precisou resolver de novo
+    const residuo = Math.max(s.plano.residuo, s.antiplano.residuo).toExponential(1);
+    const refeitos = (['plano', 'antiplano'] as const)
+      .filter((k) => s[k].tentativas > 1)
+      .map((k) => `${k === 'plano' ? 'in-plane' : 'out-of-plane'} system re-solved (${s[k].metodo})`);
+    return [base, `residual ${residuo}`, ...refeitos].join(' · ');
   };
 
   // ---------- estudo de convergência de malha ----------
